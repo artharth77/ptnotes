@@ -171,6 +171,83 @@ function chromeBottomFor(el: Element): number {
     : 0
 }
 
+// The status bar is absolutely positioned over the scroller, so native caret
+// scrolling can leave the caret hidden underneath it. Scroll just enough to
+// bring the caret back above the bar.
+const STATUS_BAR_CLEARANCE = 18
+
+function scrollCaretAboveStatusBar(
+  scroller: { scrollTop: number; scrollHeight: number; clientHeight: number },
+  caretBottom: number,
+  statusTop: number
+): void {
+  const overflow = caretBottom + STATUS_BAR_CLEARANCE - statusTop
+  if (overflow <= 0) return
+  const max = scroller.scrollHeight - scroller.clientHeight
+  const next = Math.min(scroller.scrollTop + overflow, max)
+  if (next > scroller.scrollTop) scroller.scrollTop = next
+}
+
+function revealEditorCaret(editor: Editor, content: HTMLElement, status: HTMLElement | null): void {
+  if (!status) return
+  const rect = editor.view.coordsAtPos(editor.state.selection.head)
+  if (!rect) return
+  scrollCaretAboveStatusBar(content, rect.bottom, status.getBoundingClientRect().top)
+}
+
+// Textareas expose no caret rectangle, so mirror the text before the caret in
+// an off-screen div with the same metrics and measure the marker after it.
+function measureRawCaretBottom(ta: HTMLTextAreaElement): number | null {
+  const style = getComputedStyle(ta)
+  const mirror = document.createElement('div')
+  mirror.style.position = 'absolute'
+  mirror.style.top = '0'
+  mirror.style.left = '-9999px'
+  mirror.style.visibility = 'hidden'
+  mirror.style.boxSizing = 'border-box'
+  mirror.style.border = '0'
+  mirror.style.overflow = 'hidden'
+  mirror.style.width = `${ta.clientWidth}px`
+  for (const prop of [
+    'white-space',
+    'overflow-wrap',
+    'word-break',
+    'font-family',
+    'font-size',
+    'font-weight',
+    'font-style',
+    'line-height',
+    'letter-spacing',
+    'word-spacing',
+    'text-indent',
+    'text-transform',
+    'tab-size',
+    'padding-top',
+    'padding-right',
+    'padding-left'
+  ]) {
+    mirror.style.setProperty(prop, style.getPropertyValue(prop))
+  }
+  mirror.textContent = ta.value.slice(0, ta.selectionStart)
+  const marker = document.createElement('span')
+  marker.textContent = '\u200b'
+  mirror.appendChild(marker)
+  document.body.appendChild(mirror)
+  const markerTop = marker.offsetTop
+  document.body.removeChild(mirror)
+  const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2
+  const rect = ta.getBoundingClientRect()
+  const borderTop = parseFloat(style.borderTopWidth) || 0
+  return rect.top + borderTop + markerTop + lineHeight - ta.scrollTop
+}
+
+function revealRawCaret(ta: HTMLTextAreaElement, status: HTMLElement | null): void {
+  if (!status) return
+  const caretBottom = measureRawCaretBottom(ta)
+  if (caretBottom == null) return
+  scrollCaretAboveStatusBar(ta, caretBottom, status.getBoundingClientRect().top)
+}
+
 function getFormatMenuAnchor(editor: Editor): VirtualElement | null {
   const { from, to } = editor.state.selection
   const start = editor.view.coordsAtPos(from)
@@ -574,6 +651,17 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
   }, [contentEl, editor])
 
   useEffect(() => {
+    if (!editor || !contentEl) return
+    const reveal = (): void => revealEditorCaret(editor, contentEl, metaRef.current)
+    editor.on('selectionUpdate', reveal)
+    editor.on('focus', reveal)
+    return () => {
+      editor.off('selectionUpdate', reveal)
+      editor.off('focus', reveal)
+    }
+  }, [editor, contentEl])
+
+  useEffect(() => {
     if (!editor) return
     if (content !== appliedContent.current) {
       appliedContent.current = content
@@ -679,6 +767,7 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
   const findInputRef = useRef<HTMLInputElement | null>(null)
   const findBarRef = useRef<HTMLDivElement | null>(null)
   const metaRef = useRef<HTMLDivElement | null>(null)
+  const rawRef = useRef<HTMLTextAreaElement | null>(null)
 
   useEffect(() => {
     const wrap = wrapRef.current
@@ -700,6 +789,38 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
     if (fb) ro.observe(fb)
     return () => ro.disconnect()
   }, [rawMode, noteId, findOpen])
+
+  useEffect(() => {
+    if (!rawMode) return
+    const ta = rawRef.current
+    if (!ta) return
+    const reveal = (): void => revealRawCaret(ta, metaRef.current)
+    const onKeyUp = (e: KeyboardEvent): void => {
+      if (
+        [
+          'ArrowUp',
+          'ArrowDown',
+          'ArrowLeft',
+          'ArrowRight',
+          'Home',
+          'End',
+          'PageUp',
+          'PageDown'
+        ].includes(e.key)
+      ) {
+        reveal()
+      }
+    }
+    ta.addEventListener('keyup', onKeyUp)
+    ta.addEventListener('select', reveal)
+    ta.addEventListener('click', reveal)
+    reveal()
+    return () => {
+      ta.removeEventListener('keyup', onKeyUp)
+      ta.removeEventListener('select', reveal)
+      ta.removeEventListener('click', reveal)
+    }
+  }, [rawMode])
 
   useEffect(() => {
     if (!tableMenu && !formatMenu) return
@@ -875,6 +996,7 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
     const text = e.target.value
     setRawText(text)
     scheduleSave(text)
+    revealRawCaret(e.target, metaRef.current)
   }
 
   function scrollToHeading(pos: number): void {
@@ -1256,6 +1378,7 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
       {rawMode ? (
         <textarea
           className="editor-raw"
+          ref={rawRef}
           value={rawText}
           onChange={handleRawChange}
           spellCheck={false}
