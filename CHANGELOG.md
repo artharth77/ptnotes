@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- **Notes: the caret no longer hides under the status bar** — the editor's frosted bottom bar is absolutely positioned over the scroll area, so typing, arrowing or clicking into a line at the bottom of the viewport could leave the caret drawn underneath it. The editor now measures the caret on every selection change and scrolls the content just enough (18 px clearance) to keep it above the bar, without fighting an upward scroll and clamped at the document end; the RAW markdown textarea gets the same correction by measuring the caret against an off-screen mirror of its text.
+
 ## [0.25.0] - 2026-11-23
 
 ### Added
