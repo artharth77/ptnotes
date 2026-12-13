@@ -14,7 +14,12 @@ import { useAppStore } from '../store/useAppStore'
 import { Modal } from './Modal'
 import { MdiIcon } from './MdiIcon'
 import { MarkdownContent } from './MarkdownContent'
-import { newCommentId, type KanbanCardComment, type KanbanPriority } from '@shared/kanban'
+import {
+  newCommentId,
+  type KanbanCard,
+  type KanbanCardComment,
+  type KanbanPriority
+} from '@shared/kanban'
 import { slugify } from '@shared/slug'
 
 interface AttrDraft {
@@ -37,6 +42,48 @@ function withoutComment(comments: KanbanCardComment[], id: string): KanbanCardCo
 
 function makeComment(text: string): KanbanCardComment {
   return { id: newCommentId(), comment: text, commentBy: 'you', timestamp: Date.now() }
+}
+
+type LinkTarget = { kind: 'note' | 'plan' | 'kanban' | 'file'; ref: string }
+
+interface FieldValues {
+  title: string
+  description: string
+  labels: string[]
+  dueDate: string | null
+  storyPoints: number | null
+  assignee: string
+  attributes: Record<string, string>
+  secretAttributes: string[]
+}
+
+function storedFieldValues(card: KanbanCard): FieldValues {
+  return {
+    title: card.title.trim(),
+    description: card.description.trim(),
+    labels: card.labels.map((l) => l.trim()).filter(Boolean),
+    dueDate: card.dueDate,
+    storyPoints: card.storyPoints != null && card.storyPoints > 0 ? card.storyPoints : null,
+    assignee: card.assignee.trim(),
+    attributes: Object.fromEntries(
+      Object.entries(card.attributes)
+        .filter(([key]) => key.trim() !== '')
+        .map(([key, value]) => [key.trim(), value.trim()])
+    ),
+    secretAttributes: card.secretAttributes.map((k) => k.trim())
+  }
+}
+
+function sameStringList(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false
+  const sorted = [...b].sort()
+  return [...a].sort().every((v, i) => v === sorted[i])
+}
+
+function sameStringMap(a: Record<string, string>, b: Record<string, string>): boolean {
+  const keys = Object.keys(a)
+  if (keys.length !== Object.keys(b).length) return false
+  return keys.every((k) => a[k] === b[k])
 }
 
 /** Normalize a typed attribute key to dash format (e.g. "My API Key" → "my-api-key").
@@ -71,6 +118,14 @@ export function KanbanCardModal(): React.JSX.Element {
   const closeKanbanEditor = useAppStore((s) => s.closeKanbanEditor)
   const closeKanbanViewer = useAppStore((s) => s.closeKanbanViewer)
   const closeKanbanCreate = useAppStore((s) => s.closeKanbanCreate)
+  const openKanbanEditor = useAppStore((s) => s.openKanbanEditor)
+  const openKanbanViewer = useAppStore((s) => s.openKanbanViewer)
+  const activeProject = useAppStore((s) => s.activeProject)
+  const notes = useAppStore((s) => s.notes)
+  const schedules = useAppStore((s) => s.schedules)
+  const selectNote = useAppStore((s) => s.selectNote)
+  const selectSchedule = useAppStore((s) => s.selectSchedule)
+  const setTab = useAppStore((s) => s.setTab)
 
   const archivedCard = viewingId
     ? (kanbanArchive?.cards.find((c) => c.id === viewingId) ?? null)
@@ -100,6 +155,7 @@ export function KanbanCardModal(): React.JSX.Element {
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null)
   const [commentDraft, setCommentDraft] = useState('')
   const [confirmCommentDelete, setConfirmCommentDelete] = useState<string | null>(null)
+  const [pendingLink, setPendingLink] = useState<LinkTarget | null>(null)
   const [attrs, setAttrs] = useState<AttrDraft[]>([
     ...Object.entries(card?.attributes ?? {}).map(([key, value]) => ({
       key,
@@ -343,16 +399,7 @@ export function KanbanCardModal(): React.JSX.Element {
     else closeKanbanEditor()
   }
 
-  function fieldValues(): {
-    title: string
-    description: string
-    labels: string[]
-    dueDate: string | null
-    storyPoints: number | null
-    assignee: string
-    attributes: Record<string, string>
-    secretAttributes: string[]
-  } {
+  function fieldValues(): FieldValues {
     const trimmed = title.trim()
     const pts = storyPoints.trim() === '' ? null : Number.parseInt(storyPoints, 10)
     return {
@@ -369,19 +416,145 @@ export function KanbanCardModal(): React.JSX.Element {
     }
   }
 
-  function save(): void {
-    if (!kanban || hasDupAttrs) return
+  function hasUnsavedFields(): boolean {
+    if (readOnly) return false
+    const values = fieldValues()
+    if (isCreate) {
+      const hasAttrs = attrs.some((a) => a.key.trim() !== '' || a.value.trim() !== '')
+      return (
+        values.title !== '' ||
+        values.description !== '' ||
+        values.assignee !== '' ||
+        values.dueDate !== null ||
+        values.storyPoints !== null ||
+        values.labels.length > 0 ||
+        priority !== null ||
+        hasAttrs ||
+        comments.length > 0 ||
+        newComment.trim() !== '' ||
+        editingCommentId !== null
+      )
+    }
+    if (!card) return false
+    const saved = storedFieldValues(card)
+    return (
+      values.title !== saved.title ||
+      values.description !== saved.description ||
+      values.assignee !== saved.assignee ||
+      values.dueDate !== saved.dueDate ||
+      values.storyPoints !== saved.storyPoints ||
+      columnId !== card.columnId ||
+      priority !== card.priority ||
+      !sameStringList(values.labels, saved.labels) ||
+      !sameStringMap(values.attributes, saved.attributes) ||
+      !sameStringList(values.secretAttributes, saved.secretAttributes)
+    )
+  }
+
+  function draftComments(): KanbanCardComment[] {
+    let list = comments
+    if (editingCommentId) {
+      const text = commentDraft.trim()
+      if (text) list = withEditedComment(list, editingCommentId, text)
+    }
+    if (newComment.trim()) list = [...list, makeComment(newComment.trim())]
+    return list
+  }
+
+  function navigateToLink(target: LinkTarget): void {
+    if (target.kind === 'file') {
+      if (activeProject) void window.ptnotes.files.revealByName(activeProject, target.ref)
+      return
+    }
+    if (target.kind === 'kanban') {
+      const q = target.ref.trim().toLowerCase()
+      if (!q) return
+      const findIn = (cards: KanbanCard[]): KanbanCard | undefined =>
+        cards.find((c) => c.id.toLowerCase() === q) ??
+        cards.find((c) => c.title.toLowerCase() === q) ??
+        cards.find((c) => {
+          const t = c.title.toLowerCase()
+          return t.includes(q) || q.includes(t)
+        })
+      const found = findIn(kanban?.cards ?? [])
+      if (found) {
+        if (found.id === card?.id) return
+        closeKanbanCreate()
+        closeKanbanViewer()
+        openKanbanEditor(found.id)
+        setTab('kanban')
+        return
+      }
+      const archived = findIn(kanbanArchive?.cards ?? [])
+      if (archived && archived.id !== card?.id) {
+        closeKanbanCreate()
+        closeKanbanEditor()
+        openKanbanViewer(archived.id)
+        setTab('kanban')
+      }
+      return
+    }
+    if (target.kind === 'note') {
+      const q = target.ref.trim()
+      if (!q) return
+      const note =
+        notes.find((n) => n.id === q) ??
+        notes.find((n) => n.name === q) ??
+        notes.find((n) => n.name.includes(q))
+      if (!note) return
+      close()
+      void selectNote(note.id).then(() => setTab('notes'))
+      return
+    }
+    const q = target.ref.trim()
+    if (!q) return
+    const plan =
+      schedules.find((s) => s.id === q) ??
+      schedules.find((s) => s.name === q) ??
+      schedules.find((s) => s.name.includes(q))
+    if (!plan) return
+    close()
+    void selectSchedule(plan.id).then(() => setTab('planner'))
+  }
+
+  function requestOpenLink(target: LinkTarget): void {
+    if (target.kind === 'file' || !hasUnsavedFields()) navigateToLink(target)
+    else setPendingLink(target)
+  }
+
+  function saveAndOpen(): void {
+    const target = pendingLink
+    if (!target) return
+    const saved = isCreate ? save(draftComments()) : save()
+    if (!saved) {
+      setPendingLink(null)
+      return
+    }
+    setNewComment('')
+    setPendingLink(null)
+    navigateToLink(target)
+  }
+
+  function discardAndOpen(): void {
+    const target = pendingLink
+    if (!target) return
+    setPendingLink(null)
+    navigateToLink(target)
+  }
+
+  function save(commentsOverride?: KanbanCardComment[]): boolean {
+    if (!kanban || hasDupAttrs) return false
     const values = fieldValues()
     if (!values.title) {
       setTitleError('Enter a card title')
-      return
+      return false
     }
     if (isCreate) {
       void createKanbanCard({
         ...values,
         column: columnId,
         priority,
-        comments: comments.map((c) => ({ ...c, comment: c.comment.trim() }))
+        comments: (commentsOverride ?? comments).map((c) => ({ ...c, comment: c.comment.trim() }))
       })
     } else if (card) {
       void updateKanbanCard(card.id, {
@@ -390,7 +563,7 @@ export function KanbanCardModal(): React.JSX.Element {
         priority
       })
     }
-    close()
+    return true
   }
 
   function remove(): void {
@@ -417,7 +590,7 @@ export function KanbanCardModal(): React.JSX.Element {
                 if (titleError) setTitleError(null)
               }}
               onKeyDown={(e) => {
-                if (!readOnly && e.key === 'Enter') save()
+                if (!readOnly && e.key === 'Enter' && save()) close()
               }}
               placeholder="Card title"
               autoFocus
@@ -735,7 +908,17 @@ export function KanbanCardModal(): React.JSX.Element {
                         ))}
                     </div>
                     <div className="kanban-comment-body">
-                      <MarkdownContent content={c.comment} />
+                      <MarkdownContent
+                        content={c.comment}
+                        onOpenNote={(name) => requestOpenLink({ kind: 'note', ref: name })}
+                        onOpenPlan={(name) => requestOpenLink({ kind: 'plan', ref: name })}
+                        onOpenKanban={(title) => requestOpenLink({ kind: 'kanban', ref: title })}
+                        onOpenFile={(name) => {
+                          if (activeProject) {
+                            void window.ptnotes.files.revealByName(activeProject, name)
+                          }
+                        }}
+                      />
                     </div>
                   </div>
                 )
@@ -866,7 +1049,9 @@ export function KanbanCardModal(): React.JSX.Element {
             </button>
             <button
               className="btn primary"
-              onClick={save}
+              onClick={() => {
+                if (save()) close()
+              }}
               disabled={hasDupAttrs}
               title={hasDupAttrs ? 'Resolve duplicate attribute keys to save' : undefined}
             >
@@ -875,6 +1060,34 @@ export function KanbanCardModal(): React.JSX.Element {
           </>
         )}
       </div>
+      {pendingLink &&
+        createPortal(
+          <Modal title="Unsaved changes" onClose={() => setPendingLink(null)}>
+            <p className="confirm-message">Save changes to this card before opening the link?</p>
+            <p className="hint">
+              {isCreate
+                ? 'The new card has not been saved yet.'
+                : 'Don’t save discards your field edits. Comments are already saved.'}
+            </p>
+            <div className="modal-actions">
+              <button className="btn" onClick={() => setPendingLink(null)}>
+                Cancel
+              </button>
+              <button className="btn danger" onClick={discardAndOpen}>
+                Don&apos;t save
+              </button>
+              <button
+                className="btn primary"
+                onClick={saveAndOpen}
+                disabled={hasDupAttrs || !title.trim()}
+                title={!title.trim() ? 'Enter a card title to save' : undefined}
+              >
+                Save
+              </button>
+            </div>
+          </Modal>,
+          document.body
+        )}
     </Modal>
   )
 }
