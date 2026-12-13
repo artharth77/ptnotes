@@ -14,6 +14,12 @@ import Typography from '@tiptap/extension-typography'
 import { suggestLanguage } from '../src/renderer/src/editor/lowlightRegistry'
 import TaskList from '@tiptap/extension-task-list'
 import TaskItem from '@tiptap/extension-task-item'
+import {
+  WikiLink,
+  filterNoteMatches,
+  findWikiTrigger,
+  noteNameFromMdHref
+} from '../src/renderer/src/editor/wikiLink'
 
 const lowlight = createLowlight()
 const safeLanguageMermaid = (lang: string | null | undefined): string => lang || 'text'
@@ -82,7 +88,8 @@ function makeEditor(content: string): Editor {
       Markdown,
       Typography,
       TaskList,
-      TaskItem.configure({ nested: true })
+      TaskItem.configure({ nested: true }),
+      WikiLink
     ],
     content,
     contentType: 'markdown'
@@ -858,3 +865,88 @@ console.log(
 }
 
 console.log('MERMAID TESTS PASSED — language round-trip, transient mode attr, suggestions')
+
+// wiki link trigger detection, insertion and markdown round-trip
+{
+  const ed = makeEditor('hello [[wel')
+  ed.commands.setTextSelection(ed.state.doc.content.size - 1)
+  const trigger = findWikiTrigger(ed.state)
+  assert.ok(trigger, 'wiki trigger detected after [[')
+  assert.equal(trigger!.query, 'wel', 'wiki trigger query')
+  assert.equal(trigger!.to, ed.state.selection.from, 'wiki trigger ends at the caret')
+  const from = trigger!.from
+
+  ed.chain()
+    .focus()
+    .insertContentAt({ from, to: trigger!.to }, { type: 'wikiLink', attrs: { name: 'welcome' } })
+    .run()
+  assert.equal(ed.getMarkdown().trim(), 'hello [[welcome]]', 'wiki insert serializes with brackets')
+  let linked = false
+  ed.state.doc.descendants((node) => {
+    if (node.type.name === 'wikiLink') linked = true
+    return true
+  })
+  assert.ok(linked, 'insertion creates a wikiLink node')
+  assert.equal(findWikiTrigger(ed.state), null, 'completed link is not a trigger')
+  ed.destroy()
+}
+
+{
+  const ed = makeEditor('```\n[[wel\n```\n')
+  let codeEnd = -1
+  ed.state.doc.descendants((node, pos) => {
+    if (node.type.name === 'codeBlock') {
+      codeEnd = pos + node.nodeSize - 1
+      return false
+    }
+    return true
+  })
+  ed.commands.setTextSelection(codeEnd)
+  assert.equal(findWikiTrigger(ed.state), null, 'no wiki trigger inside a code block')
+  ed.destroy()
+}
+
+{
+  const ed = makeEditor('hello [[wel')
+  ed.commands.setTextSelection({ from: 2, to: 5 })
+  assert.equal(findWikiTrigger(ed.state), null, 'no wiki trigger with a non-empty selection')
+  ed.destroy()
+}
+
+{
+  const notes = [
+    { id: 'meeting-notes', name: 'meeting-notes' },
+    { id: 'weekly-meeting', name: 'weekly-meeting' },
+    { id: 'archive', name: 'archive' }
+  ] as Parameters<typeof filterNoteMatches>[0]
+  const matches = filterNoteMatches(notes, 'meet')
+  assert.deepEqual(
+    matches.map((n) => n.name),
+    ['meeting-notes', 'weekly-meeting'],
+    'note matches rank prefix matches first'
+  )
+}
+console.log('WIKI LINK TESTS PASSED — trigger, insertion, round-trip, matching')
+
+// standard relative markdown links to notes: [text](note.md)
+{
+  assert.equal(noteNameFromMdHref('welcome.md'), 'welcome', 'plain .md link')
+  assert.equal(noteNameFromMdHref('./welcome.md'), 'welcome', './ prefix stripped')
+  assert.equal(noteNameFromMdHref('notes/welcome.md'), 'welcome', 'path collapses to basename')
+  assert.equal(
+    noteNameFromMdHref('notes\\welcome.md'),
+    'welcome',
+    'windows separator collapses too'
+  )
+  assert.equal(noteNameFromMdHref('Welcome%20Mole.md'), 'Welcome Mole', 'href is decoded')
+  assert.equal(noteNameFromMdHref('welcome.md#section'), 'welcome', '#fragment ignored')
+  assert.equal(noteNameFromMdHref('welcome.md?x=1'), 'welcome', '?query ignored')
+  assert.equal(noteNameFromMdHref('welcome.MD'), 'welcome', 'extension is case-insensitive')
+  assert.equal(noteNameFromMdHref('https://example.com/welcome.md'), null, 'http link is external')
+  assert.equal(noteNameFromMdHref('note:welcome.md'), null, 'scheme link is not a file link')
+  assert.equal(noteNameFromMdHref('/welcome.md'), null, 'absolute path is not a note link')
+  assert.equal(noteNameFromMdHref('#welcome.md'), null, 'anchor is not a note link')
+  assert.equal(noteNameFromMdHref('welcome.txt'), null, 'non-.md link is ignored')
+  assert.equal(noteNameFromMdHref('.md'), null, 'bare extension has no name')
+}
+console.log('NOTE .MD LINK TESTS PASSED — relative/decoded names, scheme and absolute rejected')

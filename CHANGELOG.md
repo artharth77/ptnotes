@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Notes: wiki-link `[[` syntax for linking notes** — typing `[[` in a note opens a note picker under the caret; keep typing to filter, then `↑`/`↓` and `Enter`/`Tab` (or click) to link a note. The editor inserts the closing `]]` and shows the note as a link chip (brackets hidden), while the `.md` keeps the portable `[[Note Name]]` syntax — links round-trip verbatim through RAW mode and re-opens, and Cmd/Ctrl+click opens the linked note. Manually typed or pasted `[[...]]` converts too, and the picker stays out of code blocks and inline code.
+- **Notes: `[text](note.md)` links open the note** — a scheme-less relative markdown link ending in `.md` (e.g. `[Plan](project-plan.md)`) is treated as an internal note link: Cmd/Ctrl+click opens the matching note, the hover tooltip says `Open note: …`, and the markdown keeps the plain link verbatim. `.md` paths in subfolders and with `#fragment`/`?query` resolve by file name; external URLs, absolute paths and other file types are left alone.
+
 ### Changed
 
 - **Kanban: the card description edits as raw markdown and renders when you leave the field** — in the card dialog the description is now shown as rendered markdown (GFM tables, lists, code, images) until you click or tab into it, which swaps in the raw markdown textarea focused with the caret at the end of the text; blurring — or tabbing to another field — renders it again. An empty description shows a dim placeholder, long descriptions scroll inside a 320 px box instead of stretching the dialog, and the archived-card viewer now renders the description as markdown too (read-only) instead of a disabled raw textbox. `note:`, `plan:`, `kanban:` and `file:` links inside the rendered description are clickable and follow the same rules as comment links — note, plan and kanban links prompt to save unsaved card edits first (Cancel / Don't save / Save), while file links reveal the file in place; clicking anywhere else in the preview starts editing. The board tile keeps its plain two-line summary.

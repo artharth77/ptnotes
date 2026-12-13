@@ -1140,6 +1140,7 @@ html[data-vtab-icon-color='color'] .vtabs-btn.active.vtab-files .vtabs-label {
 .kanban-filter-popup,
 .mention-popup,
 .command-popup,
+.wiki-popup,
 .gantt-popup,
 .modal,
 .file-viewer-panel,
@@ -5099,6 +5100,30 @@ fieldset.kanban-form {
   bottom: auto;
   min-width: 180px;
   max-width: 280px;
+}
+
+.wiki-popup {
+  position: fixed;
+  z-index: 1000;
+  min-width: 220px;
+  max-width: 300px;
+  max-height: 220px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  padding: 4px;
+  animation: dropdown-in 0.12s ease;
+}
+
+.wiki-popup.above {
+  transform: translateY(-100%);
+}
+
+.wiki-popup-empty {
+  padding: 7px 10px;
+  color: var(--text-faint);
+  font-size: 13px;
 }
 
 .command-popup {
