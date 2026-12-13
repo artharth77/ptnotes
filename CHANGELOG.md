@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Kanban: the card description edits as raw markdown and renders when you leave the field** — in the card dialog the description is now shown as rendered markdown (GFM tables, lists, code, images) until you click or tab into it, which swaps in the raw markdown textarea focused with the caret at the end of the text; blurring — or tabbing to another field — renders it again. An empty description shows a dim placeholder, long descriptions scroll inside a 320 px box instead of stretching the dialog, and the archived-card viewer now renders the description as markdown too (read-only) instead of a disabled raw textbox. `note:`, `plan:`, `kanban:` and `file:` links inside the rendered description are clickable and follow the same rules as comment links — note, plan and kanban links prompt to save unsaved card edits first (Cancel / Don't save / Save), while file links reveal the file in place; clicking anywhere else in the preview starts editing. The board tile keeps its plain two-line summary.
+
 ### Fixed
 
 - **Kanban: links inside card comments now open their destination** — `note:`, `plan:` and `kanban:` links in a card's comments are clickable again. A note or plan link closes the card and switches to its tab, a kanban link swaps the editor to the linked card, and `file:` links reveal the file without leaving the card. When the card has unsaved field edits (or a new card has been drafted), a confirmation offers **Cancel**, **Don't save** (discard and follow the link) or **Save** (persist first, then follow the link); read-only archived cards and cards with no changes navigate immediately.
