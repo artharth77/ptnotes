@@ -150,6 +150,7 @@ export function KanbanCardModal(): React.JSX.Element {
   const [labelMenuOpen, setLabelMenuOpen] = useState(false)
   const [labelActive, setLabelActive] = useState(0)
   const [description, setDescription] = useState(card?.description ?? '')
+  const [descriptionFocused, setDescriptionFocused] = useState(false)
   const [comments, setComments] = useState<KanbanCardComment[]>(card?.comments ?? [])
   const [newComment, setNewComment] = useState('')
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null)
@@ -169,6 +170,7 @@ export function KanbanCardModal(): React.JSX.Element {
   const labelInputRef = useRef<HTMLInputElement>(null)
   const assigneeInputRef = useRef<HTMLInputElement>(null)
   const columnBtnRef = useRef<HTMLButtonElement>(null)
+  const descTextareaRef = useRef<HTMLTextAreaElement>(null)
   interface MenuPos {
     left: number
     top: number
@@ -200,6 +202,17 @@ export function KanbanCardModal(): React.JSX.Element {
         : null
     )
   }, [assigneeMenuOpen, labelMenuOpen, columnMenuOpen, columnCount])
+
+  // The description textarea mounts on focus; put the caret at the end of the
+  // text so clicking the preview continues typing instead of editing mid-word.
+  useLayoutEffect(() => {
+    const el = descTextareaRef.current
+    if (!el) return
+    const end = el.value.length
+    el.focus()
+    el.setSelectionRange(end, end)
+    el.scrollTop = el.scrollHeight
+  }, [descriptionFocused])
 
   const attrKeyCounts = new Map<string, number>()
   for (const a of attrs) {
@@ -572,6 +585,18 @@ export function KanbanCardModal(): React.JSX.Element {
     close()
   }
 
+  const descriptionMarkdown = (
+    <MarkdownContent
+      content={description}
+      onOpenNote={(name) => requestOpenLink({ kind: 'note', ref: name })}
+      onOpenPlan={(name) => requestOpenLink({ kind: 'plan', ref: name })}
+      onOpenKanban={(title) => requestOpenLink({ kind: 'kanban', ref: title })}
+      onOpenFile={(name) => {
+        if (activeProject) void window.ptnotes.files.revealByName(activeProject, name)
+      }}
+    />
+  )
+
   return (
     <Modal
       title={isCreate ? 'New card' : readOnly ? 'View card' : 'Edit card'}
@@ -830,13 +855,53 @@ export function KanbanCardModal(): React.JSX.Element {
 
         <div className="kanban-field full">
           <label>Description</label>
-          <textarea
-            className="text-area"
-            rows={4}
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="Optional details…"
-          />
+          {readOnly ? (
+            <div
+              className={`kanban-desc-preview read-only${
+                description.trim() ? '' : ' kanban-desc-preview-empty'
+              }`}
+            >
+              {description.trim() ? descriptionMarkdown : <span>—</span>}
+            </div>
+          ) : descriptionFocused ? (
+            <textarea
+              ref={descTextareaRef}
+              className="text-area"
+              rows={4}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              onBlur={() => setDescriptionFocused(false)}
+              placeholder="Optional details…"
+            />
+          ) : (
+            <div
+              className={`kanban-desc-preview${
+                description.trim() ? '' : ' kanban-desc-preview-empty'
+              }`}
+              tabIndex={0}
+              title="Click to edit description (markdown)"
+              onMouseDown={(e) => {
+                if ((e.target as HTMLElement).closest('a')) return
+                e.preventDefault()
+                setDescriptionFocused(true)
+              }}
+              onFocus={(e) => {
+                if (e.target === e.currentTarget) setDescriptionFocused(true)
+              }}
+              onClick={(e) => {
+                if ((e.target as HTMLElement).closest('a')) return
+                setDescriptionFocused(true)
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  setDescriptionFocused(true)
+                }
+              }}
+            >
+              {description.trim() ? descriptionMarkdown : <span>Optional details…</span>}
+            </div>
+          )}
         </div>
 
         <div className="kanban-field full kanban-comments">
