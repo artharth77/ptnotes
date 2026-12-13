@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- **Kanban: links inside card comments now open their destination** — `note:`, `plan:` and `kanban:` links in a card's comments are clickable again. A note or plan link closes the card and switches to its tab, a kanban link swaps the editor to the linked card, and `file:` links reveal the file without leaving the card. When the card has unsaved field edits (or a new card has been drafted), a confirmation offers **Cancel**, **Don't save** (discard and follow the link) or **Save** (persist first, then follow the link); read-only archived cards and cards with no changes navigate immediately.
+
 ## [0.26.0] - 2026-12-04
 
 ### Added
