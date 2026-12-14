@@ -2,12 +2,20 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Notes: wiki-link `[[` syntax for linking notes** — typing `[[` in a note opens a note picker under the caret; keep typing to filter, then `↑`/`↓` and `Enter`/`Tab` (or click) to link a note. The editor inserts the closing `]]` and shows the note as a link chip (brackets hidden), while the `.md` keeps the portable `[[Note Name]]` syntax — links round-trip verbatim through RAW mode and re-opens, and Cmd/Ctrl+click opens the linked note. Manually typed or pasted `[[...]]` converts too, and the picker stays out of code blocks and inline code.
+- **Notes: create a note from a wiki link** — when the `[[` filter matches no note, the picker shows an **Add new link “slug”** row instead of a dead end; `Enter`/`Tab` or a click inserts the link, and Cmd/Ctrl+clicking a link whose note does not exist yet creates that note and opens it (the same applies to `[text](missing.md)` links). Unresolved links render in red, and their Cmd/Ctrl hover tooltip reads `New note: …` instead of `Open note: …`.
+- **Notes: renaming a note updates the links to it** — renaming a note rewrites every `[[old name]]` wiki link and `[label](old-name.md)` markdown link in the project's other notes to the new filename, so links keep resolving after the rename. Directory prefixes, `#fragment`/`?query` suffixes, extension case and link labels are preserved; fenced code blocks and inline code spans are left untouched. The open note reloads when its markdown changed so the editor shows the new link immediately.
+- **Notes: `[text](note.md)` links open the note** — a scheme-less relative markdown link ending in `.md` (e.g. `[Plan](project-plan.md)`) is treated as an internal note link: Cmd/Ctrl+click opens the matching note, the hover tooltip says `Open note: …`, and the markdown keeps the plain link verbatim. `.md` paths in subfolders and with `#fragment`/`?query` resolve by file name; external URLs, absolute paths and other file types are left alone.
+
 ### Changed
 
 - **Kanban: the card description edits as raw markdown and renders when you leave the field** — in the card dialog the description is now shown as rendered markdown (GFM tables, lists, code, images) until you click or tab into it, which swaps in the raw markdown textarea focused with the caret at the end of the text; blurring — or tabbing to another field — renders it again. An empty description shows a dim placeholder, long descriptions scroll inside a 320 px box instead of stretching the dialog, and the archived-card viewer now renders the description as markdown too (read-only) instead of a disabled raw textbox. `note:`, `plan:`, `kanban:` and `file:` links inside the rendered description are clickable and follow the same rules as comment links — note, plan and kanban links prompt to save unsaved card edits first (Cancel / Don't save / Save), while file links reveal the file in place; clicking anywhere else in the preview starts editing. The board tile keeps its plain two-line summary.
 
 ### Fixed
 
+- **Notes: manually typed `[[links]]` no longer leave literal brackets around the chip** — typing a closing `]` now commits the typed name and auto-closes the link (a habitually typed second `]` is ignored), and the whole `[[…]]` token becomes the link chip instead of leaving the surrounding brackets as text. Link text is also normalized to the note filename format (slugified), and existing `[[Name]]` links are normalized on load, so a link always matches its note file.
 - **Kanban: links inside card comments now open their destination** — `note:`, `plan:` and `kanban:` links in a card's comments are clickable again. A note or plan link closes the card and switches to its tab, a kanban link swaps the editor to the linked card, and `file:` links reveal the file without leaving the card. When the card has unsaved field edits (or a new card has been drafted), a confirmation offers **Cancel**, **Don't save** (discard and follow the link) or **Save** (persist first, then follow the link); read-only archived cards and cards with no changes navigate immediately.
 
 ## [0.26.0] - 2026-12-04

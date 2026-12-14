@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import {
   mdiCodeBraces,
   mdiCodeJson,
@@ -51,6 +51,7 @@ import Typography from '@tiptap/extension-typography'
 import Link from '@tiptap/extension-link'
 import { mergeAttributes } from '@tiptap/core'
 import type { VirtualElement } from '@floating-ui/dom'
+import type { NoteMeta } from '@shared/types'
 import { isImageFile } from '@shared/filesExplorer'
 
 const CustomLink = Link.extend({
@@ -66,7 +67,11 @@ import { codeBlockSelectAll } from '../editor/mermaidCodeBlock'
 import { setEditorSelectAllHandler } from '../editor/selectAll'
 import { MermaidCodeBlock } from '../editor/mermaidNodeView'
 import { EditorImage } from '../editor/imageNodeView'
+import { WikiLink, filterNoteMatches, findWikiTrigger, wikiLinkName } from '../editor/wikiLink'
+import { noteNameFromMdHref } from '@shared/noteLinks'
+import { WikiLinkStatus, wikiLinkStatusKey } from '../editor/wikiLinkStatus'
 import { GalleryModal } from './GalleryModal'
+import { WikiLinkPopup } from './WikiLinkPopup'
 import { toggleCodeBlockMerged } from '../editor/codeBlockToggle'
 import { isJsonText, prettyJsonInCodeBlock } from '../editor/jsonFormat'
 import { isMarkupText, prettyMarkupInCodeBlock, type MarkupMode } from '../editor/markupFormat'
@@ -95,6 +100,19 @@ interface TocHeading {
   level: number
   text: string
 }
+
+interface WikiPopupState {
+  from: number
+  to: number
+  query: string
+  x: number
+  y: number
+  above: boolean
+  index: number
+}
+
+const WIKI_POPUP_WIDTH = 300
+const WIKI_POPUP_HEIGHT = 230
 
 const TOC_DEFAULT_WIDTH = 260
 const TOC_MIN_WIDTH = 200
@@ -306,6 +324,41 @@ function getLangMenuAnchor(editor: Editor): VirtualElement | null {
   }
 }
 
+function wikiPopupCoords(
+  editor: Editor,
+  pos: number
+): { x: number; y: number; above: boolean } | null {
+  let rect: { left: number; right: number; top: number; bottom: number }
+  try {
+    rect = editor.view.coordsAtPos(pos)
+  } catch {
+    return null
+  }
+  if (!rect) return null
+  const margin = 8
+  const x = Math.max(margin, Math.min(rect.left, window.innerWidth - WIKI_POPUP_WIDTH - margin))
+  const spaceBelow = window.innerHeight - rect.bottom
+  const above = spaceBelow < WIKI_POPUP_HEIGHT && rect.top > spaceBelow
+  return { x, y: above ? rect.top - 6 : rect.bottom + 6, above }
+}
+
+function relocateWikiPopup(
+  editor: Editor,
+  popup: WikiPopupState,
+  setPopup: Dispatch<SetStateAction<WikiPopupState | null>>
+): void {
+  const coords = wikiPopupCoords(editor, popup.to)
+  if (!coords) {
+    setPopup(() => null)
+    return
+  }
+  setPopup((prev) =>
+    prev && (prev.x !== coords.x || prev.y !== coords.y || prev.above !== coords.above)
+      ? { ...prev, ...coords }
+      : prev
+  )
+}
+
 function internalNameFromHref(href: string, prefix: string): string {
   const raw = href.slice(prefix.length)
   try {
@@ -315,8 +368,15 @@ function internalNameFromHref(href: string, prefix: string): string {
   }
 }
 
+function noteLinkTooltipLabel(name: string): string {
+  const note = findNoteByName(name)
+  return note ? `Open note: ${note.name}` : `New note: ${wikiLinkName(name)}`
+}
+
 function linkTooltipLabel(href: string): string {
-  if (href.startsWith('note:')) return `Open note: ${slugify(internalNameFromHref(href, 'note:'))}`
+  if (href.startsWith('note:')) return noteLinkTooltipLabel(internalNameFromHref(href, 'note:'))
+  const mdNote = noteNameFromMdHref(href)
+  if (mdNote) return noteLinkTooltipLabel(mdNote)
   if (href.startsWith('skill:'))
     return `Open skill: ${slugify(internalNameFromHref(href, 'skill:'))}`
   if (href.startsWith('plan:') || href.startsWith('schedule:')) {
@@ -327,18 +387,42 @@ function linkTooltipLabel(href: string): string {
   return `Open link: ${href}`
 }
 
+function findNoteByName(name: string): NoteMeta | undefined {
+  const notes = useAppStore.getState().notes
+  const slug = slugify(name)
+  return (
+    notes.find((n) => n.id === name) ??
+    notes.find((n) => n.name === name) ??
+    notes.find((n) => n.id === slug) ??
+    notes.find((n) => n.name === slug) ??
+    notes.find((n) => n.name.includes(slug))
+  )
+}
+
+async function openNoteByName(name: string): Promise<void> {
+  const note = findNoteByName(name)
+  if (note) {
+    const st = useAppStore.getState()
+    await st.selectNote(note.id)
+    st.setTab('notes')
+    return
+  }
+  const title = wikiLinkName(name)
+  if (!title) return
+  await useAppStore.getState().createNote(title)
+}
+
 function handleEditorLink(href: string): void {
   if (href.startsWith('note:')) {
-    const name = slugify(internalNameFromHref(href, 'note:'))
-    const st = useAppStore.getState()
-    const note =
-      st.notes.find((n) => n.id === name) ??
-      st.notes.find((n) => n.name === name) ??
-      st.notes.find((n) => n.name.includes(name))
-    if (!note) return
-    void st.selectNote(note.id)
-    st.setTab('notes')
-  } else if (href.startsWith('plan:') || href.startsWith('schedule:')) {
+    void openNoteByName(internalNameFromHref(href, 'note:')).catch(() => {})
+    return
+  }
+  const mdNote = noteNameFromMdHref(href)
+  if (mdNote) {
+    void openNoteByName(mdNote).catch(() => {})
+    return
+  }
+  if (href.startsWith('plan:') || href.startsWith('schedule:')) {
     const prefix = href.startsWith('plan:') ? 'plan:' : 'schedule:'
     const name = slugify(internalNameFromHref(href, prefix))
     const st = useAppStore.getState()
@@ -527,6 +611,16 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
   const setFormatHelperEnabled = useAppStore((s) => s.setFormatHelperEnabled)
   const tocOpen = useAppStore((s) => s.tocOpen)
   const setTocOpen = useAppStore((s) => s.setTocOpen)
+  const notes = useAppStore((s) => s.notes)
+  const editorRef = useRef<Editor | null>(null)
+  const [wikiPopup, setWikiPopup] = useState<WikiPopupState | null>(null)
+  const wikiPopupRef = useRef<WikiPopupState | null>(null)
+  // Timestamp of the last `]`-commit, so a habitually typed second `]` is ignored.
+  const wikiAutoCloseRef = useRef(0)
+
+  useEffect(() => {
+    wikiPopupRef.current = wikiPopup
+  }, [wikiPopup])
 
   // Debounced persistence. `appliedContent` is advanced alongside the store
   // update so the content-sync effect below never resets the live editor to the
@@ -550,11 +644,48 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
     txCount.current = 0
   }, [noteId])
 
+  function syncWikiPopup(editor: Editor): void {
+    if (editor.view.composing) return
+    if (!editor.view.hasFocus()) {
+      setWikiPopup((prev) => (prev ? null : prev))
+      return
+    }
+    const trigger = findWikiTrigger(editor.state)
+    const coords = trigger ? wikiPopupCoords(editor, trigger.to) : null
+    if (!trigger || !coords) {
+      setWikiPopup((prev) => (prev ? null : prev))
+      return
+    }
+    setWikiPopup((prev) => ({
+      ...trigger,
+      ...coords,
+      index: prev && prev.from === trigger.from && prev.query === trigger.query ? prev.index : 0
+    }))
+  }
+
+  function acceptWikiNote(name: string, from: number, to: number): void {
+    const editor = editorRef.current
+    const linkName = wikiLinkName(name)
+    if (!editor || !linkName) return
+    setWikiPopup(null)
+    editor
+      .chain()
+      .focus()
+      .insertContentAt({ from, to }, { type: 'wikiLink', attrs: { name: linkName } })
+      .run()
+  }
+
+  function createWikiLink(from: number, to: number, query: string): void {
+    acceptWikiNote(wikiLinkName(query), from, to)
+  }
+
   const editor = useEditor({
     extensions: [
       StarterKit.configure({ codeBlock: false }),
       MermaidCodeBlock,
       EditorImage,
+      WikiLink,
+      WikiLinkStatus.configure({ isMissing: (name: string) => !findNoteByName(name) }),
       Markdown.configure({
         indentation: { style: 'space', size: 2 }
       }),
@@ -573,6 +704,63 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
     content,
     contentType: 'markdown',
     editorProps: {
+      handleKeyDown: (_view, event) => {
+        if (event.isComposing) return false
+        if (wikiAutoCloseRef.current) {
+          const swallow = event.key === ']' && Date.now() - wikiAutoCloseRef.current < 2000
+          wikiAutoCloseRef.current = 0
+          if (swallow) {
+            event.preventDefault()
+            return true
+          }
+        }
+        const popup = wikiPopupRef.current
+        if (!popup) return false
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          wikiAutoCloseRef.current = 0
+          setWikiPopup(null)
+          return true
+        }
+        if (event.key === ']') {
+          const name = wikiLinkName(popup.query)
+          if (!name) return false
+          event.preventDefault()
+          acceptWikiNote(name, popup.from, popup.to)
+          wikiAutoCloseRef.current = Date.now()
+          return true
+        }
+        const items = filterNoteMatches(useAppStore.getState().notes, popup.query)
+        const createName = items.length ? '' : wikiLinkName(popup.query)
+        if (!items.length && !createName) return false
+        if (event.key === 'ArrowDown') {
+          event.preventDefault()
+          if (!items.length) return true
+          setWikiPopup((prev) =>
+            prev ? { ...prev, index: (prev.index + 1) % items.length } : prev
+          )
+          return true
+        }
+        if (event.key === 'ArrowUp') {
+          event.preventDefault()
+          if (!items.length) return true
+          setWikiPopup((prev) =>
+            prev ? { ...prev, index: (prev.index - 1 + items.length) % items.length } : prev
+          )
+          return true
+        }
+        if (event.key === 'Enter' || event.key === 'Tab') {
+          event.preventDefault()
+          if (items.length) {
+            const note = items[popup.index] ?? items[0]
+            if (note) acceptWikiNote(note.name, popup.from, popup.to)
+          } else {
+            createWikiLink(popup.from, popup.to, popup.query)
+          }
+          return true
+        }
+        return false
+      },
       handleDrop: (view, event, _slice, moved) => {
         if (moved) return false
         const files = Array.from(event.dataTransfer?.files ?? []).filter((f) => isImageFile(f.name))
@@ -599,11 +787,32 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
     onTransaction() {
       txCount.current += 1
     },
+    onSelectionUpdate({ editor: e }) {
+      syncWikiPopup(e)
+    },
+    onBlur() {
+      wikiAutoCloseRef.current = 0
+      setWikiPopup(null)
+    },
     onUpdate({ editor: e }) {
       onUpdateCount.current += 1
       scheduleSave(e.getMarkdown())
+      syncWikiPopup(e)
     }
   })
+
+  // `useEditor` may build a throwaway instance (StrictMode, dep changes) whose
+  // deferred destroy must not clear the live editor, so track the returned one.
+  useEffect(() => {
+    editorRef.current = editor ?? null
+  }, [editor])
+
+  // Broken-link styling depends on the note list, which is not part of the
+  // editor state — nudge the status plugin whenever notes change.
+  useEffect(() => {
+    if (!editor) return
+    editor.view.dispatch(editor.state.tr.setMeta(wikiLinkStatusKey, true))
+  }, [editor, notes])
 
   useEffect(() => {
     return () => {
@@ -630,6 +839,8 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
           .setMeta(codeBlockLangMenuKey, 'updatePosition')
           .setMeta(bubbleMenuKey, 'updatePosition')
       )
+      const popup = wikiPopupRef.current
+      if (popup) relocateWikiPopup(editor, popup, setWikiPopup)
     }
     const onScroll = (): void => reposition()
     contentEl.addEventListener('scroll', onScroll, true)
@@ -644,6 +855,8 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
           .setMeta(codeBlockLangMenuKey, 'updatePosition')
           .setMeta(bubbleMenuKey, 'updatePosition')
       )
+      const popup = wikiPopupRef.current
+      if (popup) relocateWikiPopup(editor, popup, setWikiPopup)
     }
     const observer = new ResizeObserver(reposition)
     observer.observe(contentEl)
@@ -725,6 +938,9 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
       return out
     }
   })
+
+  const wikiItems = wikiPopup ? filterNoteMatches(notes, wikiPopup.query) : []
+  const wikiIndex = wikiItems.length ? Math.min(wikiPopup?.index ?? 0, wikiItems.length - 1) : 0
 
   const cbLang = state?.codeBlockLang
   const cbText = state?.codeBlockText
@@ -980,6 +1196,7 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
   }
 
   function toggleRaw(): void {
+    setWikiPopup(null)
     if (rawMode) {
       editor.commands.setContent(rawText, { contentType: 'markdown', emitUpdate: false })
       setRawMode(false)
@@ -1695,6 +1912,19 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
         />
       )}
       {!rawMode && dropActive && <div className="editor-drop-overlay">Drop images to insert</div>}
+      {!rawMode && wikiPopup && (
+        <WikiLinkPopup
+          items={wikiItems}
+          query={wikiPopup.query}
+          index={wikiIndex}
+          x={wikiPopup.x}
+          y={wikiPopup.y}
+          above={wikiPopup.above}
+          onPick={(note) => acceptWikiNote(note.name, wikiPopup.from, wikiPopup.to)}
+          onCreate={() => createWikiLink(wikiPopup.from, wikiPopup.to, wikiPopup.query)}
+          onHover={(index) => setWikiPopup((prev) => (prev ? { ...prev, index } : prev))}
+        />
+      )}
       {linkTooltip && (
         <div className="editor-link-tooltip" style={{ left: linkTooltip.x, top: linkTooltip.y }}>
           {linkTooltip.label}

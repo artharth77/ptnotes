@@ -9,6 +9,7 @@ import Typography from '@tiptap/extension-typography'
 import { TableKit } from '@tiptap/extension-table'
 import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight'
 import { createLowlight } from 'lowlight'
+import { WikiLink } from '../src/renderer/src/editor/wikiLink'
 
 const lowlight = createLowlight()
 
@@ -25,7 +26,7 @@ This is your first note. Everything you write here is stored as markdown in:
 - Open the **AI assistant** (💬 chat icon, top-right) to create or update notes and kanban cards, or research the web and save the findings here.`
 
 const manager = new MarkdownManager({
-  extensions: [StarterKit, Markdown, Typography, Link, TaskList, TaskItem, TableKit]
+  extensions: [StarterKit, Markdown, Typography, Link, TaskList, TaskItem, TableKit, WikiLink]
 })
 
 const json = manager.parse(md)
@@ -178,3 +179,65 @@ assert.ok(
   'explicit text label survives serialization'
 )
 console.log('MARKDOWN CODE LANGUAGE OK — unlabeled is empty, explicit text preserved')
+
+// Wiki links: Obsidian-style [[Note Name]] parses to a wikiLink node with the
+// note filename (slug) as its name and serializes in that normalized form
+const wikiMd = 'See [[Welcome]] and [[Second Note]] for details.\n'
+const wikiJson = manager.parse(wikiMd)
+const wikiNodes =
+  (wikiJson.content[0] as { content?: { type: string; attrs?: { name?: string } }[] }).content ?? []
+const wikiLinks = wikiNodes.filter((n) => n.type === 'wikiLink')
+assert.deepEqual(
+  wikiLinks.map((n) => n.attrs?.name),
+  ['welcome', 'second-note'],
+  'wiki links parse into wikiLink nodes with filename-format names'
+)
+assert.equal(
+  manager.serialize(wikiJson).trim(),
+  'See [[welcome]] and [[second-note]] for details.',
+  'wiki links serialize in filename format'
+)
+
+const wikiCodeMd = '`[[Welcome]]` and [[Second Note]]\n'
+const wikiCodeJson = manager.parse(wikiCodeMd)
+const wikiCodeNodes =
+  (
+    wikiCodeJson.content[0] as {
+      content?: { type: string; marks?: { type: string }[]; text?: string }[]
+    }
+  ).content ?? []
+assert.equal(
+  wikiCodeNodes.filter((n) => n.type === 'wikiLink').length,
+  1,
+  'wiki syntax inside an inline code span stays text'
+)
+assert.equal(
+  manager.serialize(wikiCodeJson).trim(),
+  '`[[Welcome]]` and [[second-note]]',
+  'inline code keeps its text, the real link is normalized'
+)
+
+const emptyWikiJson = manager.parse('plain [[]] text\n')
+const emptyWikiNodes = (emptyWikiJson.content[0] as { content?: { type: string }[] }).content ?? []
+assert.equal(
+  emptyWikiNodes.filter((n) => n.type === 'wikiLink').length,
+  0,
+  'empty [[]] does not become a wiki link'
+)
+console.log('MARKDOWN WIKI LINKS OK — parse/serialize round-trip, code spans untouched')
+
+// standard links to other notes stay plain markdown links (opened via click routing)
+const mdNoteLink = 'See [Welcome](welcome.md) for details.\n'
+const mdNoteJson = manager.parse(mdNoteLink)
+const mdNoteMark = (
+  mdNoteJson.content[0] as {
+    content?: { text?: string; marks?: { type: string; attrs?: { href?: string } }[] }[]
+  }
+).content?.[1]?.marks?.find((m) => m.type === 'link')
+assert.equal(mdNoteMark?.attrs?.href, 'welcome.md', 'relative .md link keeps its href')
+assert.equal(
+  manager.serialize(mdNoteJson).trim(),
+  mdNoteLink.trim(),
+  'relative .md link round-trips'
+)
+console.log('MARKDOWN .MD NOTE LINKS OK — plain link mark, href preserved')
