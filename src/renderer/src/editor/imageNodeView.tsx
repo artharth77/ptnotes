@@ -48,6 +48,20 @@ export function resolveImageSrc(src: string, projectPath: string | null): string
   return src
 }
 
+/**
+ * Source the main process can read for a clipboard copy: a URL/data URI, a
+ * `ptfile://` URL, or an absolute local path (gallery-relative markdown srcs
+ * resolve to `<project>/notes/<src>`).
+ */
+export function imageClipboardSource(src: string, projectPath: string | null): string | null {
+  if (!src) return null
+  if (/^(https?|data|ptfile):/i.test(src)) return src
+  if (/^[a-zA-Z]:/.test(src) || src.startsWith('/')) return src
+  if (!projectPath) return null
+  const base = `${projectPath.replace(/\\/g, '/').replace(/\/$/, '')}/notes`
+  return `${base}/${src.replace(/^\.\//, '')}`
+}
+
 /** Insert an empty paragraph right after this image and move the caret into it. */
 function insertLineAfter(props: ReactNodeViewProps): void {
   const pos = typeof props.getPos === 'function' ? props.getPos() : undefined

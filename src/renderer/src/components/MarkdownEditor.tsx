@@ -43,7 +43,8 @@ import {
 import { EditorContent, useEditor, useEditorState } from '@tiptap/react'
 import type { Editor } from '@tiptap/react'
 import { BubbleMenu } from '@tiptap/react/menus'
-import { PluginKey, TextSelection } from '@tiptap/pm/state'
+import { PluginKey, NodeSelection, TextSelection } from '@tiptap/pm/state'
+import type { EditorView } from '@tiptap/pm/view'
 import StarterKit from '@tiptap/starter-kit'
 import { Markdown } from '@tiptap/markdown'
 import Placeholder from '@tiptap/extension-placeholder'
@@ -67,6 +68,7 @@ import { codeBlockSelectAll } from '../editor/mermaidCodeBlock'
 import { setEditorSelectAllHandler } from '../editor/selectAll'
 import { MermaidCodeBlock } from '../editor/mermaidNodeView'
 import { EditorImage } from '../editor/imageNodeView'
+import { copyImageToClipboard } from '../editor/imageClipboard'
 import { WikiLink, filterNoteMatches, findWikiTrigger, wikiLinkName } from '../editor/wikiLink'
 import { noteNameFromMdHref } from '@shared/noteLinks'
 import { WikiLinkStatus, wikiLinkStatusKey } from '../editor/wikiLinkStatus'
@@ -508,6 +510,36 @@ function insertImageNodes(
   view.dispatch(tr.scrollIntoView())
 }
 
+/**
+ * Cmd/Ctrl+C (or X) with an image node selected: keep the editor's HTML/text
+ * payload but also put the actual bitmap on the clipboard for other apps.
+ */
+function handleImageClipboard(view: EditorView, event: ClipboardEvent, cut: boolean): boolean {
+  const selection = view.state.selection
+  if (!(selection instanceof NodeSelection) || selection.node.type.name !== 'image') return false
+  const src = (selection.node.attrs.src as string) ?? ''
+  if (!src) return false
+  const alt = (selection.node.attrs.alt as string) ?? ''
+
+  event.preventDefault()
+  const { dom } = view.serializeForClipboard(selection.content())
+  const html = dom.innerHTML
+  const text = `![${alt}](${src})`
+  event.clipboardData?.setData('text/html', html)
+  event.clipboardData?.setData('text/plain', text)
+
+  const state = useAppStore.getState()
+  const projectPath = state.projects.find((p) => p.name === state.activeProject)?.path ?? null
+  void copyImageToClipboard({ src, projectPath, html, text }).catch(() => {
+    // Best effort: the HTML/plain-text payload set above stays on the clipboard.
+  })
+
+  if (cut) {
+    view.dispatch(view.state.tr.deleteSelection().scrollIntoView().setMeta('uiEvent', 'cut'))
+  }
+  return true
+}
+
 function FormatButtons({
   editor,
   state,
@@ -782,6 +814,10 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
           if (images.length) insertImageNodes(view, images)
         })
         return true
+      },
+      handleDOMEvents: {
+        copy: (view, event) => handleImageClipboard(view, event as ClipboardEvent, false),
+        cut: (view, event) => handleImageClipboard(view, event as ClipboardEvent, true)
       }
     },
     onTransaction() {
