@@ -67,13 +67,8 @@ import { codeBlockSelectAll } from '../editor/mermaidCodeBlock'
 import { setEditorSelectAllHandler } from '../editor/selectAll'
 import { MermaidCodeBlock } from '../editor/mermaidNodeView'
 import { EditorImage } from '../editor/imageNodeView'
-import {
-  WikiLink,
-  filterNoteMatches,
-  findWikiTrigger,
-  noteNameFromMdHref,
-  wikiLinkName
-} from '../editor/wikiLink'
+import { WikiLink, filterNoteMatches, findWikiTrigger, wikiLinkName } from '../editor/wikiLink'
+import { noteNameFromMdHref } from '@shared/noteLinks'
 import { WikiLinkStatus, wikiLinkStatusKey } from '../editor/wikiLinkStatus'
 import { GalleryModal } from './GalleryModal'
 import { WikiLinkPopup } from './WikiLinkPopup'

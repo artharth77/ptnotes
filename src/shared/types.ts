@@ -15,6 +15,12 @@ export interface NoteMeta {
   starred: boolean
 }
 
+export interface NoteRenameResult {
+  note: NoteMeta
+  /** Ids of notes whose markdown links were rewritten to the new name. */
+  updated: string[]
+}
+
 export interface NoteSearchMatch {
   noteId: string
   name: string

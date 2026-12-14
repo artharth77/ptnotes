@@ -42,26 +42,6 @@ export function findWikiTrigger(state: EditorState): WikiTrigger | null {
   return { from: $from.pos - match[0].length, to: $from.pos, query: match[1] }
 }
 
-/**
- * `[text](note.md)` — a relative, scheme-less markdown link ending in `.md` is
- * an internal note link. Returns the note name (no extension, decoded) or null.
- */
-export function noteNameFromMdHref(href: string): string | null {
-  const raw = href.trim()
-  if (!raw || raw.startsWith('#') || raw.startsWith('/')) return null
-  if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) return null
-  const path = raw.split(/[?#]/, 1)[0]
-  if (!/\.md$/i.test(path)) return null
-  const base = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1)
-  const name = base.slice(0, -3).trim()
-  if (!name) return null
-  try {
-    return decodeURIComponent(name)
-  } catch {
-    return name
-  }
-}
-
 /** Prefix matches first, then substring matches; the source order is kept within each group. */
 export function filterNoteMatches(notes: NoteMeta[], query: string): NoteMeta[] {
   const q = query.trim().toLowerCase()

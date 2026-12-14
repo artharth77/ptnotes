@@ -16,6 +16,7 @@ import type {
   FileEntry,
   GalleryImage,
   NoteMeta,
+  NoteRenameResult,
   NoteSearchMatch,
   PdfInfo,
   PdfPageEdit,
@@ -53,6 +54,7 @@ import {
 import { slugify } from '@shared/slug'
 import { isImageFile } from '@shared/filesExplorer'
 import { extractNoteImageRefs } from '@shared/noteExport'
+import { rewriteNoteLinks } from '@shared/noteLinks'
 import {
   applyDependencies,
   countTasks,
@@ -770,12 +772,13 @@ export class PTNotesService {
     })
   }
 
-  async renameNote(project: string, noteId: string, newTitle: string): Promise<NoteMeta> {
+  async renameNote(project: string, noteId: string, newTitle: string): Promise<NoteRenameResult> {
     return this.withNoteLock(project, async () => {
       const safeId = validateNoteId(noteId)
       const base = slugify(newTitle)
       const newId = await this.uniqueNoteId(project, base, safeId)
       await fs.rename(this.notePath(project, safeId), this.notePath(project, newId))
+      const updated = await this.rewriteNoteReferences(project, safeId, newId)
       const now = Date.now()
       let createdAt = now
       let starred = false
@@ -788,8 +791,42 @@ export class PTNotesService {
       }
       meta[newId] = { createdAt, starred }
       await this.saveNotesMeta(project, meta)
-      return { id: newId, name: newId, updatedAt: now, createdAt, starred }
+      return {
+        note: { id: newId, name: newId, updatedAt: now, createdAt, starred },
+        updated
+      }
     })
+  }
+
+  /** Rewrite `[[old]]` / `[label](old.md)` references after a note rename. */
+  private async rewriteNoteReferences(
+    project: string,
+    oldId: string,
+    newId: string
+  ): Promise<string[]> {
+    const dir = this.notesDir(project)
+    let entries: string[]
+    try {
+      entries = await fs.readdir(dir)
+    } catch {
+      return []
+    }
+    const updated: string[] = []
+    for (const entry of entries) {
+      if (!entry.endsWith('.md')) continue
+      const path = join(dir, entry)
+      let content: string
+      try {
+        content = await fs.readFile(path, 'utf8')
+      } catch {
+        continue
+      }
+      const next = rewriteNoteLinks(content, oldId, newId)
+      if (next === content) continue
+      await this.atomicWrite(path, next)
+      updated.push(entry.slice(0, -3))
+    }
+    return updated
   }
 
   async deleteNote(project: string, noteId: string): Promise<void> {

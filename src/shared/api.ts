@@ -47,6 +47,7 @@ import type {
   NewKanbanColumnInput,
   NoteExportResult,
   NoteMeta,
+  NoteRenameResult,
   NoteSearchMatch,
   PdfExtractResult,
   PdfInfo,
@@ -120,7 +121,7 @@ export function createApi(t: Transport) {
         invoke('notes:save', project, id, content),
       create: (project: string, title: string): Promise<NoteMeta> =>
         invoke('notes:create', project, title),
-      rename: (project: string, id: string, newTitle: string): Promise<NoteMeta> =>
+      rename: (project: string, id: string, newTitle: string): Promise<NoteRenameResult> =>
         invoke('notes:rename', project, id, newTitle),
       delete: (project: string, id: string): Promise<void> => invoke('notes:delete', project, id),
       reveal: (project: string, id: string): Promise<void> => invoke('notes:reveal', project, id),

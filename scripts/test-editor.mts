@@ -18,9 +18,9 @@ import {
   WikiLink,
   filterNoteMatches,
   findWikiTrigger,
-  noteNameFromMdHref,
   wikiLinkName
 } from '../src/renderer/src/editor/wikiLink'
+import { noteNameFromMdHref } from '../src/shared/noteLinks'
 import { WikiLinkStatus, wikiLinkStatusKey } from '../src/renderer/src/editor/wikiLinkStatus'
 
 const lowlight = createLowlight()

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import JSZip from 'jszip'
 import { extractNoteImageRefs } from '../src/shared/noteExport'
+import { rewriteNoteLinks } from '../src/shared/noteLinks'
 
 const ROOT = '/tmp/ptnotes-test-root'
 
@@ -50,7 +51,7 @@ const content = await service.readNote('Work', 'meeting-notes')
 assert.match(content, /Decision: use Electron/)
 
 const renamed = await service.renameNote('Work', 'meeting-notes', 'Meeting Decisions')
-assert.equal(renamed.id, 'meeting-decisions')
+assert.equal(renamed.note.id, 'meeting-decisions')
 notes = await service.listNotes('Work')
 assert.ok(!notes.some((n) => n.name === 'meeting-notes'))
 assert.ok(notes.some((n) => n.name === 'meeting-decisions'))
@@ -68,8 +69,69 @@ assert.ok(
   'thai note name preserved'
 )
 const thaiRenamed = await service.renameNote('Work', 'บันทึกการประชุม', 'บันทึกใหม่')
-assert.equal(thaiRenamed.id, 'บันทึกใหม่')
+assert.equal(thaiRenamed.note.id, 'บันทึกใหม่')
 await service.deleteNote('Work', 'บันทึกใหม่')
+notes = await service.listNotes('Work')
+assert.equal(notes.length, 1)
+
+// Renaming rewrites wiki links and .md links in every note that references it
+await service.createNote('Work', 'Old Target')
+await service.saveNote('Work', 'old-target', 'self link [[old-target]]\n')
+await service.createNote('Work', 'Linking Note')
+await service.saveNote(
+  'Work',
+  'linking-note',
+  [
+    'refs: [[old-target]] and [[Old Target]]',
+    '[a](old-target.md) [b](./old-target.md#top) [c](<old%20target.md> "title")',
+    '[ext](https://example.com/old-target.md) [other](other.md) [abs](/old-target.md)',
+    '`[[old-target]]` and `[d](old-target.md)`',
+    '```',
+    '[[old-target]]',
+    '[e](old-target.md)',
+    '```',
+    ''
+  ].join('\n')
+)
+const renamedWithLinks = await service.renameNote('Work', 'old-target', 'New Target')
+assert.equal(renamedWithLinks.note.id, 'new-target')
+assert.deepEqual(
+  renamedWithLinks.updated.sort(),
+  ['linking-note', 'new-target'],
+  'the renamed note and its referrer are rewritten'
+)
+const referrer = await service.readNote('Work', 'linking-note')
+assert.ok(
+  referrer.includes('refs: [[new-target]] and [[new-target]]'),
+  'wiki links (raw and filename form) point at the new name'
+)
+assert.ok(referrer.includes('[a](new-target.md)'), 'plain .md link rewritten')
+assert.ok(referrer.includes('[b](./new-target.md#top)'), './ prefix and fragment kept')
+assert.ok(
+  referrer.includes('[c](<new-target.md> "title")'),
+  'angle brackets, encoding and title kept'
+)
+assert.ok(referrer.includes('[ext](https://example.com/old-target.md)'), 'external links untouched')
+assert.ok(referrer.includes('[other](other.md)'), 'unrelated note links untouched')
+assert.ok(referrer.includes('[abs](/old-target.md)'), 'absolute paths untouched')
+assert.ok(referrer.includes('`[[old-target]]` and `[d](old-target.md)`'), 'inline code untouched')
+assert.ok(
+  referrer.includes('```\n[[old-target]]\n[e](old-target.md)\n```'),
+  'fenced code untouched'
+)
+assert.ok(
+  (await service.readNote('Work', 'new-target')).includes('[[new-target]]'),
+  'self references in the renamed note are rewritten'
+)
+
+// pure helper: extension case, label preservation, unmatched names
+assert.equal(
+  rewriteNoteLinks('[x](OLD-TARGET.MD) [[Old Target]]', 'old-target', 'new-target'),
+  '[x](new-target.MD) [[new-target]]',
+  'extension case is preserved'
+)
+await service.deleteNote('Work', 'new-target')
+await service.deleteNote('Work', 'linking-note')
 notes = await service.listNotes('Work')
 assert.equal(notes.length, 1)
 

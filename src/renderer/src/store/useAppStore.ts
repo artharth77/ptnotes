@@ -1639,7 +1639,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   async renameNote(id, newTitle) {
     const project = get().activeProject
     if (!project) return
-    const renamed = await window.ptnotes.notes.rename(project, id, newTitle)
+    const result = await window.ptnotes.notes.rename(project, id, newTitle)
+    const renamed = result.note
     const { activeNoteId, noteContent } = get()
     const wasActive = activeNoteId === id
     const rememberedKey = lastNoteKey(project)
@@ -1649,6 +1650,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     await get().refreshNotes()
     if (wasActive) {
       set({ activeNoteId: renamed.id, noteContent })
+    }
+    // Other notes that referenced the old name were rewritten on disk — reload
+    // the open one so the editor shows the new link instead of a broken one.
+    const openId = get().activeNoteId
+    if (openId && result.updated.includes(openId)) {
+      const fresh = await window.ptnotes.notes.read(project, openId)
+      if (get().activeProject === project && get().activeNoteId === openId) {
+        set({ noteContent: fresh })
+      }
     }
   },
 
