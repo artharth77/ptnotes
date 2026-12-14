@@ -4054,6 +4054,10 @@ fieldset.kanban-form {
   cursor: pointer;
 }
 
+.wiki-link[data-wiki-missing='true'] {
+  color: var(--danger);
+}
+
 .editor-link-tooltip {
   position: fixed;
   z-index: 1000;

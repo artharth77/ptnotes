@@ -180,7 +180,8 @@ assert.ok(
 )
 console.log('MARKDOWN CODE LANGUAGE OK — unlabeled is empty, explicit text preserved')
 
-// Wiki links: Obsidian-style [[Note Name]] parses to a wikiLink node and serializes verbatim
+// Wiki links: Obsidian-style [[Note Name]] parses to a wikiLink node with the
+// note filename (slug) as its name and serializes in that normalized form
 const wikiMd = 'See [[Welcome]] and [[Second Note]] for details.\n'
 const wikiJson = manager.parse(wikiMd)
 const wikiNodes =
@@ -188,10 +189,14 @@ const wikiNodes =
 const wikiLinks = wikiNodes.filter((n) => n.type === 'wikiLink')
 assert.deepEqual(
   wikiLinks.map((n) => n.attrs?.name),
-  ['Welcome', 'Second Note'],
-  'wiki links parse into wikiLink nodes'
+  ['welcome', 'second-note'],
+  'wiki links parse into wikiLink nodes with filename-format names'
 )
-assert.equal(manager.serialize(wikiJson).trim(), wikiMd.trim(), 'wiki links round-trip verbatim')
+assert.equal(
+  manager.serialize(wikiJson).trim(),
+  'See [[welcome]] and [[second-note]] for details.',
+  'wiki links serialize in filename format'
+)
 
 const wikiCodeMd = '`[[Welcome]]` and [[Second Note]]\n'
 const wikiCodeJson = manager.parse(wikiCodeMd)
@@ -208,8 +213,8 @@ assert.equal(
 )
 assert.equal(
   manager.serialize(wikiCodeJson).trim(),
-  wikiCodeMd.trim(),
-  'inline-code wiki-looking text round-trips'
+  '`[[Welcome]]` and [[second-note]]',
+  'inline code keeps its text, the real link is normalized'
 )
 
 const emptyWikiJson = manager.parse('plain [[]] text\n')

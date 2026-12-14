@@ -18,8 +18,10 @@ import {
   WikiLink,
   filterNoteMatches,
   findWikiTrigger,
-  noteNameFromMdHref
+  noteNameFromMdHref,
+  wikiLinkName
 } from '../src/renderer/src/editor/wikiLink'
+import { WikiLinkStatus, wikiLinkStatusKey } from '../src/renderer/src/editor/wikiLinkStatus'
 
 const lowlight = createLowlight()
 const safeLanguageMermaid = (lang: string | null | undefined): string => lang || 'text'
@@ -94,6 +96,16 @@ function makeEditor(content: string): Editor {
     content,
     contentType: 'markdown'
   })
+}
+
+/** Feeds text through ProseMirror's typing path so input rules run. */
+function typeText(ed: Editor, text: string): void {
+  for (const ch of text) {
+    const view = ed.view
+    const { from, to } = view.state.selection
+    const handled = view.someProp('handleTextInput', (handler) => handler(view, from, to, ch))
+    if (!handled) view.dispatch(view.state.tr.insertText(ch, from, to))
+  }
 }
 
 /**
@@ -927,6 +939,72 @@ console.log('MERMAID TESTS PASSED — language round-trip, transient mode attr, 
   )
 }
 console.log('WIKI LINK TESTS PASSED — trigger, insertion, round-trip, matching')
+
+// wiki link names are normalized to the note filename format (slug)
+{
+  assert.equal(wikiLinkName('My Note'), 'my-note', 'typed name becomes the file-name slug')
+  assert.equal(wikiLinkName('  Café  Notes '), 'cafe-notes', 'accents and spacing normalize')
+  assert.equal(wikiLinkName(''), '', 'blank query has no name')
+  assert.equal(wikiLinkName('   '), '', 'whitespace-only query has no name')
+  assert.equal(wikiLinkName('my-note'), 'my-note', 'already-normalized names are stable')
+  assert.equal(wikiLinkName('!!!'), 'untitled', 'punctuation falls back like note creation')
+}
+
+// typing the closing brackets converts the whole [[...]] token (no stray text)
+{
+  const ed = makeEditor('hello ')
+  ed.commands.setTextSelection(ed.state.doc.content.size - 1)
+  typeText(ed, '[[My Note]]')
+  assert.equal(ed.getMarkdown().trim(), 'hello [[my-note]]', 'typed link serializes slugged')
+  const kinds: string[] = []
+  ed.state.doc.descendants((node) => {
+    kinds.push(node.type.name)
+    return true
+  })
+  assert.deepEqual(kinds, ['paragraph', 'text', 'wikiLink'], 'link replaces the raw text')
+  ed.destroy()
+}
+
+// links already in a note are normalized on load and stay stable on save
+{
+  const ed = makeEditor('see [[My Note]] and [[my-note]]')
+  assert.equal(
+    ed.getMarkdown().trim(),
+    'see [[my-note]] and [[my-note]]',
+    'parsed links normalize to the note filename'
+  )
+  ed.destroy()
+}
+console.log(
+  'WIKI LINK NAME TESTS PASSED — typed links slugged, no stray brackets, load normalization'
+)
+
+// broken wiki links get the missing flag for the red styling
+{
+  let missing = true
+  const ed = new Editor({
+    element: dom.window.document.createElement('div') as unknown as HTMLElement,
+    extensions: [
+      StarterKit.configure({ codeBlock: false, history: false }),
+      Markdown,
+      WikiLink,
+      WikiLinkStatus.configure({ isMissing: (name: string) => missing && name === 'missing' })
+    ],
+    content: '[[present]] and [[missing]]',
+    contentType: 'markdown'
+  })
+  const flagged = (): NodeListOf<Element> =>
+    ed.view.dom.querySelectorAll('[data-wiki-missing="true"]')
+  assert.equal(flagged().length, 1, 'only the unresolvable link is flagged')
+  assert.equal(flagged()[0]?.textContent, 'missing', 'flag lands on the missing chip')
+
+  // the note appearing (notes list changes) clears the flag on a meta dispatch
+  missing = false
+  ed.view.dispatch(ed.state.tr.setMeta(wikiLinkStatusKey, true))
+  assert.equal(flagged().length, 0, 'flag clears once the note exists')
+  ed.destroy()
+}
+console.log('WIKI LINK STATUS TESTS PASSED — unresolved links carry the missing flag')
 
 // standard relative markdown links to notes: [text](note.md)
 {

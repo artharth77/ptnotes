@@ -71,8 +71,10 @@ import {
   WikiLink,
   filterNoteMatches,
   findWikiTrigger,
-  noteNameFromMdHref
+  noteNameFromMdHref,
+  wikiLinkName
 } from '../editor/wikiLink'
+import { WikiLinkStatus, wikiLinkStatusKey } from '../editor/wikiLinkStatus'
 import { GalleryModal } from './GalleryModal'
 import { WikiLinkPopup } from './WikiLinkPopup'
 import { toggleCodeBlockMerged } from '../editor/codeBlockToggle'
@@ -371,10 +373,15 @@ function internalNameFromHref(href: string, prefix: string): string {
   }
 }
 
+function noteLinkTooltipLabel(name: string): string {
+  const note = findNoteByName(name)
+  return note ? `Open note: ${note.name}` : `New note: ${wikiLinkName(name)}`
+}
+
 function linkTooltipLabel(href: string): string {
-  if (href.startsWith('note:')) return `Open note: ${internalNameFromHref(href, 'note:')}`
+  if (href.startsWith('note:')) return noteLinkTooltipLabel(internalNameFromHref(href, 'note:'))
   const mdNote = noteNameFromMdHref(href)
-  if (mdNote) return `Open note: ${mdNote}`
+  if (mdNote) return noteLinkTooltipLabel(mdNote)
   if (href.startsWith('skill:'))
     return `Open skill: ${slugify(internalNameFromHref(href, 'skill:'))}`
   if (href.startsWith('plan:') || href.startsWith('schedule:')) {
@@ -397,22 +404,27 @@ function findNoteByName(name: string): NoteMeta | undefined {
   )
 }
 
-function openNoteByName(name: string): void {
+async function openNoteByName(name: string): Promise<void> {
   const note = findNoteByName(name)
-  if (!note) return
-  const st = useAppStore.getState()
-  void st.selectNote(note.id)
-  st.setTab('notes')
+  if (note) {
+    const st = useAppStore.getState()
+    await st.selectNote(note.id)
+    st.setTab('notes')
+    return
+  }
+  const title = wikiLinkName(name)
+  if (!title) return
+  await useAppStore.getState().createNote(title)
 }
 
 function handleEditorLink(href: string): void {
   if (href.startsWith('note:')) {
-    openNoteByName(internalNameFromHref(href, 'note:'))
+    void openNoteByName(internalNameFromHref(href, 'note:')).catch(() => {})
     return
   }
   const mdNote = noteNameFromMdHref(href)
   if (mdNote) {
-    openNoteByName(mdNote)
+    void openNoteByName(mdNote).catch(() => {})
     return
   }
   if (href.startsWith('plan:') || href.startsWith('schedule:')) {
@@ -608,6 +620,8 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
   const editorRef = useRef<Editor | null>(null)
   const [wikiPopup, setWikiPopup] = useState<WikiPopupState | null>(null)
   const wikiPopupRef = useRef<WikiPopupState | null>(null)
+  // Timestamp of the last `]`-commit, so a habitually typed second `]` is ignored.
+  const wikiAutoCloseRef = useRef(0)
 
   useEffect(() => {
     wikiPopupRef.current = wikiPopup
@@ -656,13 +670,18 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
 
   function acceptWikiNote(name: string, from: number, to: number): void {
     const editor = editorRef.current
-    if (!editor) return
+    const linkName = wikiLinkName(name)
+    if (!editor || !linkName) return
     setWikiPopup(null)
     editor
       .chain()
       .focus()
-      .insertContentAt({ from, to }, { type: 'wikiLink', attrs: { name } })
+      .insertContentAt({ from, to }, { type: 'wikiLink', attrs: { name: linkName } })
       .run()
+  }
+
+  function createWikiLink(from: number, to: number, query: string): void {
+    acceptWikiNote(wikiLinkName(query), from, to)
   }
 
   const editor = useEditor({
@@ -671,6 +690,7 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
       MermaidCodeBlock,
       EditorImage,
       WikiLink,
+      WikiLinkStatus.configure({ isMissing: (name: string) => !findNoteByName(name) }),
       Markdown.configure({
         indentation: { style: 'space', size: 2 }
       }),
@@ -690,17 +710,37 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
     contentType: 'markdown',
     editorProps: {
       handleKeyDown: (_view, event) => {
+        if (event.isComposing) return false
+        if (wikiAutoCloseRef.current) {
+          const swallow = event.key === ']' && Date.now() - wikiAutoCloseRef.current < 2000
+          wikiAutoCloseRef.current = 0
+          if (swallow) {
+            event.preventDefault()
+            return true
+          }
+        }
         const popup = wikiPopupRef.current
-        if (!popup || event.isComposing) return false
+        if (!popup) return false
         if (event.key === 'Escape') {
           event.preventDefault()
+          wikiAutoCloseRef.current = 0
           setWikiPopup(null)
           return true
         }
+        if (event.key === ']') {
+          const name = wikiLinkName(popup.query)
+          if (!name) return false
+          event.preventDefault()
+          acceptWikiNote(name, popup.from, popup.to)
+          wikiAutoCloseRef.current = Date.now()
+          return true
+        }
         const items = filterNoteMatches(useAppStore.getState().notes, popup.query)
-        if (!items.length) return false
+        const createName = items.length ? '' : wikiLinkName(popup.query)
+        if (!items.length && !createName) return false
         if (event.key === 'ArrowDown') {
           event.preventDefault()
+          if (!items.length) return true
           setWikiPopup((prev) =>
             prev ? { ...prev, index: (prev.index + 1) % items.length } : prev
           )
@@ -708,6 +748,7 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
         }
         if (event.key === 'ArrowUp') {
           event.preventDefault()
+          if (!items.length) return true
           setWikiPopup((prev) =>
             prev ? { ...prev, index: (prev.index - 1 + items.length) % items.length } : prev
           )
@@ -715,8 +756,12 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
         }
         if (event.key === 'Enter' || event.key === 'Tab') {
           event.preventDefault()
-          const note = items[popup.index] ?? items[0]
-          if (note) acceptWikiNote(note.name, popup.from, popup.to)
+          if (items.length) {
+            const note = items[popup.index] ?? items[0]
+            if (note) acceptWikiNote(note.name, popup.from, popup.to)
+          } else {
+            createWikiLink(popup.from, popup.to, popup.query)
+          }
           return true
         }
         return false
@@ -751,6 +796,7 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
       syncWikiPopup(e)
     },
     onBlur() {
+      wikiAutoCloseRef.current = 0
       setWikiPopup(null)
     },
     onUpdate({ editor: e }) {
@@ -765,6 +811,13 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
   useEffect(() => {
     editorRef.current = editor ?? null
   }, [editor])
+
+  // Broken-link styling depends on the note list, which is not part of the
+  // editor state — nudge the status plugin whenever notes change.
+  useEffect(() => {
+    if (!editor) return
+    editor.view.dispatch(editor.state.tr.setMeta(wikiLinkStatusKey, true))
+  }, [editor, notes])
 
   useEffect(() => {
     return () => {
@@ -1867,11 +1920,13 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
       {!rawMode && wikiPopup && (
         <WikiLinkPopup
           items={wikiItems}
+          query={wikiPopup.query}
           index={wikiIndex}
           x={wikiPopup.x}
           y={wikiPopup.y}
           above={wikiPopup.above}
           onPick={(note) => acceptWikiNote(note.name, wikiPopup.from, wikiPopup.to)}
+          onCreate={() => createWikiLink(wikiPopup.from, wikiPopup.to, wikiPopup.query)}
           onHover={(index) => setWikiPopup((prev) => (prev ? { ...prev, index } : prev))}
         />
       )}

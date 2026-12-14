@@ -1,7 +1,8 @@
-import { Node, mergeAttributes, nodeInputRule, nodePasteRule } from '@tiptap/core'
+import { InputRule, Node, mergeAttributes, nodePasteRule } from '@tiptap/core'
 import type { JSONContent } from '@tiptap/core'
 import type { EditorState } from '@tiptap/pm/state'
 import type { NoteMeta } from '@shared/types'
+import { slugify } from '@shared/slug'
 
 const WIKI_LINK_RE = /\[\[([^[\]\n|]+)\]\]/g
 const WIKI_LINK_INPUT_RE = /\[\[([^[\]\n|]+)\]\]$/
@@ -11,6 +12,16 @@ export interface WikiTrigger {
   from: number
   to: number
   query: string
+}
+
+/**
+ * Note filename format for a `[[...]]` link name: the text is slugified the
+ * same way note files are, so a link always matches its note id. Blank input
+ * has no name (the insert/create actions then stay a no-op).
+ */
+export function wikiLinkName(raw: string | null | undefined): string {
+  const name = String(raw ?? '').trim()
+  return name ? slugify(name) : ''
 }
 
 /**
@@ -66,9 +77,9 @@ export function filterNoteMatches(notes: NoteMeta[], query: string): NoteMeta[] 
 }
 
 /**
- * Obsidian-style `[[Note Name]]` link. Stored verbatim in the markdown but
- * rendered as a note chip (brackets hidden) that opens on Cmd/Ctrl+click via
- * the editor's existing `note:` link handling.
+ * Obsidian-style `[[Note Name]]` link. Stored in the markdown in note filename
+ * format (`[[note-name]]`) but rendered as a note chip (brackets hidden) that
+ * opens on Cmd/Ctrl+click via the editor's existing `note:` link handling.
  */
 export const WikiLink = Node.create({
   name: 'wikiLink',
@@ -82,7 +93,7 @@ export const WikiLink = Node.create({
       name: {
         default: '',
         parseHTML: (element: HTMLElement) =>
-          element.getAttribute('data-note') ?? element.textContent ?? '',
+          wikiLinkName(element.getAttribute('data-note') ?? element.textContent ?? ''),
         renderHTML: (attributes: Record<string, unknown>) => ({
           'data-note': String(attributes.name ?? '')
         })
@@ -108,8 +119,11 @@ export const WikiLink = Node.create({
     ]
   },
 
-  parseMarkdown: (token, helpers) =>
-    helpers.createNode('wikiLink', { name: String(token.name ?? '').trim() }, []),
+  parseMarkdown: (token, helpers) => {
+    const name = wikiLinkName(String(token.name ?? ''))
+    if (!name) return []
+    return helpers.createNode('wikiLink', { name }, [])
+  },
 
   renderMarkdown: (node: JSONContent) => `[[${String(node.attrs?.name ?? '')}]]`,
 
@@ -120,18 +134,24 @@ export const WikiLink = Node.create({
     tokenize(src: string) {
       const match = /^\[\[([^[\]\n|]+)\]\]/.exec(src)
       if (!match) return
-      const name = match[1].trim()
+      const name = wikiLinkName(match[1])
       if (!name) return
       return { type: 'wikiLink', raw: match[0], name }
     }
   },
 
   addInputRules() {
+    const type = this.type
     return [
-      nodeInputRule({
+      // `nodeInputRule` only replaces the regex capture group and leaves the
+      // surrounding `[[` / `]]` as text, so replace the whole match instead.
+      new InputRule({
         find: WIKI_LINK_INPUT_RE,
-        type: this.type,
-        getAttributes: (match) => ({ name: String(match[1] ?? '').trim() })
+        handler: ({ state, range, match }) => {
+          const name = wikiLinkName(match[1] ?? '')
+          if (!name) return
+          state.tr.replaceWith(range.from, range.to, type.create({ name }))
+        }
       })
     ]
   },
@@ -141,7 +161,7 @@ export const WikiLink = Node.create({
       nodePasteRule({
         find: WIKI_LINK_RE,
         type: this.type,
-        getAttributes: (match) => ({ name: String(match[1] ?? '').trim() })
+        getAttributes: (match) => ({ name: wikiLinkName(match[1] ?? '') })
       })
     ]
   }

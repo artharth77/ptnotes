@@ -1,26 +1,33 @@
+import { mdiLinkPlus } from '@mdi/js'
 import type { NoteMeta } from '@shared/types'
 import { MdiIcon } from './MdiIcon'
 import { NOTE_LINK_ICON } from './contentIcons'
+import { wikiLinkName } from '../editor/wikiLink'
 
 interface WikiLinkPopupProps {
   items: NoteMeta[]
+  query: string
   index: number
   x: number
   y: number
   above: boolean
   onPick: (note: NoteMeta) => void
+  onCreate: () => void
   onHover: (index: number) => void
 }
 
 export function WikiLinkPopup({
   items,
+  query,
   index,
   x,
   y,
   above,
   onPick,
+  onCreate,
   onHover
 }: WikiLinkPopupProps): React.JSX.Element {
+  const createName = wikiLinkName(query)
   return (
     <div
       className={`wiki-popup${above ? ' above' : ''}`}
@@ -29,7 +36,25 @@ export function WikiLinkPopup({
       aria-label="Link note"
     >
       {items.length === 0 ? (
-        <div className="wiki-popup-empty">No notes found</div>
+        createName ? (
+          <div
+            className="mention-item active"
+            role="option"
+            aria-selected={true}
+            onMouseDown={(e) => {
+              e.preventDefault()
+              onCreate()
+            }}
+            onMouseEnter={() => onHover(0)}
+          >
+            <span className="mention-icon">
+              <MdiIcon path={mdiLinkPlus} size={16} />
+            </span>
+            Add new link “{createName}”
+          </div>
+        ) : (
+          <div className="wiki-popup-empty">No notes found</div>
+        )
       ) : (
         items.map((note, i) => (
           <div
