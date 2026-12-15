@@ -34,28 +34,33 @@ function dataUrlBlob(url: string): Blob {
   return new Blob([bytes], { type: mime })
 }
 
+/** Read a blob as a `data:` URL (allowed by the CSP `img-src`, unlike `blob:`). */
+function blobDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result))
+    reader.onerror = () => reject(reader.error ?? new Error('Image could not be read.'))
+    reader.readAsDataURL(blob)
+  })
+}
+
 /**
  * The system clipboard only accepts PNG bitmaps, so decode any other image
- * (JPEG/WebP/GIF/SVG/BMP/ICO) through an `<img>` and rasterize it. The blob URL
- * is same-origin, so the canvas is not tainted.
+ * (JPEG/WebP/GIF/SVG/BMP/ICO) through an `<img>` and rasterize it. The image is
+ * fed in as a `data:` URL because the renderer CSP blocks `blob:` in `img-src`.
  */
 async function rasterizeToPng(blob: Blob): Promise<Blob> {
   if (blob.type === 'image/png') return blob
-  const url = URL.createObjectURL(blob)
-  try {
-    const image = new Image()
-    image.src = url
-    await image.decode()
-    const canvas = document.createElement('canvas')
-    canvas.width = image.naturalWidth
-    canvas.height = image.naturalHeight
-    const ctx = canvas.getContext('2d')
-    if (!ctx) throw new Error('Canvas is unavailable.')
-    ctx.drawImage(image, 0, 0)
-    return await canvasPng(canvas)
-  } finally {
-    URL.revokeObjectURL(url)
-  }
+  const image = new Image()
+  image.src = await blobDataUrl(blob)
+  await image.decode()
+  const canvas = document.createElement('canvas')
+  canvas.width = image.naturalWidth
+  canvas.height = image.naturalHeight
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('Canvas is unavailable.')
+  ctx.drawImage(image, 0, 0)
+  return await canvasPng(canvas)
 }
 
 /** Load the image bytes in the current mode and normalize them to a PNG blob. */

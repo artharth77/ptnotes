@@ -85,9 +85,11 @@ function ImageView(props: ReactNodeViewProps): React.JSX.Element {
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
                 const { html, text } = imageCopyFallbacks(src, alt)
-                void copyImageToClipboard({ src, projectPath, html, text }).catch(() => {
-                  // Clipboard write failed; nothing to fall back to from a button click.
-                })
+                void copyImageToClipboard({ src, projectPath, html, text }).catch(
+                  (err: unknown) => {
+                    console.warn('[clipboard] image copy failed:', err)
+                  }
+                )
               }}
             >
               <MdiIcon path={mdiContentCopy} size={16} />

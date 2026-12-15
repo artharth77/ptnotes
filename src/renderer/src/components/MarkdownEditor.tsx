@@ -534,8 +534,9 @@ function handleImageClipboard(view: EditorView, event: ClipboardEvent, cut: bool
 
   const state = useAppStore.getState()
   const projectPath = state.projects.find((p) => p.name === state.activeProject)?.path ?? null
-  void copyImageToClipboard({ src, projectPath, html, text }).catch(() => {
+  void copyImageToClipboard({ src, projectPath, html, text }).catch((err: unknown) => {
     // Best effort: the HTML/plain-text payload set above stays on the clipboard.
+    console.warn('[clipboard] image copy failed:', err)
   })
 
   if (cut) {
