@@ -69,7 +69,7 @@ import { codeBlockSelectAll } from '../editor/mermaidCodeBlock'
 import { setEditorSelectAllHandler } from '../editor/selectAll'
 import { MermaidCodeBlock } from '../editor/mermaidNodeView'
 import { EditorImage } from '../editor/imageNodeView'
-import { copyImageToClipboard } from '../editor/imageClipboard'
+import { copyImageToClipboard, flashCopiedImage } from '../editor/imageClipboard'
 import { WikiLink, filterNoteMatches, findWikiTrigger, wikiLinkName } from '../editor/wikiLink'
 import { noteNameFromMdHref } from '@shared/noteLinks'
 import { WikiLinkStatus, wikiLinkStatusKey } from '../editor/wikiLinkStatus'
@@ -534,10 +534,13 @@ function handleImageClipboard(view: EditorView, event: ClipboardEvent, cut: bool
 
   const state = useAppStore.getState()
   const projectPath = state.projects.find((p) => p.name === state.activeProject)?.path ?? null
-  void copyImageToClipboard({ src, projectPath, html, text }).catch((err: unknown) => {
-    // Best effort: the HTML/plain-text payload set above stays on the clipboard.
-    console.warn('[clipboard] image copy failed:', err)
-  })
+  const frame = cut ? null : imageFrameAt(view, pos)
+  void copyImageToClipboard({ src, projectPath, html, text })
+    .then(() => flashCopiedImage(frame))
+    .catch((err: unknown) => {
+      // Best effort: the HTML/plain-text payload set above stays on the clipboard.
+      console.warn('[clipboard] image copy failed:', err)
+    })
 
   if (cut) {
     const tr = view.state.tr
@@ -546,6 +549,26 @@ function handleImageClipboard(view: EditorView, event: ClipboardEvent, cut: bool
     view.dispatch(tr.scrollIntoView().setMeta('uiEvent', 'cut'))
   }
   return true
+}
+
+/** The `.editor-image-frame` element of the copied image, when it can be found. */
+function imageFrameAt(view: EditorView, pos: number | null): HTMLElement | null {
+  if (pos != null) {
+    const dom = view.nodeDOM(pos)
+    if (dom instanceof HTMLElement) {
+      const frame = dom.classList.contains('editor-image-frame')
+        ? dom
+        : dom.querySelector<HTMLElement>('.editor-image-frame')
+      if (frame) return frame
+    }
+  }
+  const frames = view.dom.querySelectorAll<HTMLElement>('.editor-image-frame')
+  if (frames.length === 1) return frames[0]
+  const selection = window.getSelection()
+  for (const frame of frames) {
+    if (selection?.containsNode(frame, true)) return frame
+  }
+  return null
 }
 
 /** The image node the copy/cut should target, plus its position when known. */

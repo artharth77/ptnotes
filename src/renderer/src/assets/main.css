@@ -10238,6 +10238,26 @@ a.planner-note-link:hover {
   pointer-events: none;
 }
 
+/* White flash after the image is copied to the clipboard. */
+.editor-image-frame.flash::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 6px;
+  background: #fff;
+  pointer-events: none;
+  animation: image-copy-flash 0.5s ease-out forwards;
+}
+
+@keyframes image-copy-flash {
+  from {
+    opacity: 0.9;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
 .editor-image-actions {
   position: absolute;
   top: 8px;

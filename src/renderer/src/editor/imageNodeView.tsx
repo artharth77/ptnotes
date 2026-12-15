@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components -- the file exports one TipTap extension built around its (non-exported) node view component */
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { mdiContentCopy, mdiTrashCanOutline, mdiFullscreen, mdiKeyboardReturn } from '@mdi/js'
 import Image from '@tiptap/extension-image'
 import { NodeViewWrapper, ReactNodeViewRenderer, type ReactNodeViewProps } from '@tiptap/react'
@@ -7,7 +7,7 @@ import { TextSelection } from '@tiptap/pm/state'
 import { MdiIcon } from '../components/MdiIcon'
 import { ImageViewer } from '../components/ImageViewer'
 import { useAppStore } from '../store/useAppStore'
-import { copyImageToClipboard, imageCopyFallbacks } from './imageClipboard'
+import { copyImageToClipboard, flashCopiedImage, imageCopyFallbacks } from './imageClipboard'
 import { resolveImageSrc } from './imageSource'
 
 export { imageClipboardSource, ptFileUrl, resolveImageSrc } from './imageSource'
@@ -44,10 +44,12 @@ function ImageView(props: ReactNodeViewProps): React.JSX.Element {
   const alt = (props.node.attrs.alt as string) ?? ''
   const projectPath = useActiveProjectPath()
   const [lightbox, setLightbox] = useState(false)
+  const frameRef = useRef<HTMLDivElement>(null)
   const resolved = resolveImageSrc(src, projectPath)
   return (
     <NodeViewWrapper className="editor-image" as="div">
       <div
+        ref={frameRef}
         className={`editor-image-frame${props.selected ? ' selected' : ''}`}
         contentEditable={false}
       >
@@ -85,11 +87,11 @@ function ImageView(props: ReactNodeViewProps): React.JSX.Element {
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
                 const { html, text } = imageCopyFallbacks(src, alt)
-                void copyImageToClipboard({ src, projectPath, html, text }).catch(
-                  (err: unknown) => {
+                void copyImageToClipboard({ src, projectPath, html, text })
+                  .then(() => flashCopiedImage(frameRef.current))
+                  .catch((err: unknown) => {
                     console.warn('[clipboard] image copy failed:', err)
-                  }
-                )
+                  })
               }}
             >
               <MdiIcon path={mdiContentCopy} size={16} />

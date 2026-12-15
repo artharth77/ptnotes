@@ -89,6 +89,18 @@ export function imageCopyFallbacks(src: string, alt: string): { html: string; te
 }
 
 /**
+ * Flash the image white for a moment so the copy is visible. Called once the
+ * clipboard write resolved; the element is gone already when the image was cut.
+ */
+export function flashCopiedImage(frame: HTMLElement | null | undefined): void {
+  if (!frame || !frame.isConnected) return
+  frame.classList.remove('flash')
+  void frame.offsetWidth
+  frame.classList.add('flash')
+  window.setTimeout(() => frame.classList.remove('flash'), 600)
+}
+
+/**
  * Put the image bitmap (plus HTML/plain-text fallbacks) on the system clipboard.
  * Desktop writes through the main process; the web UI uses the Async Clipboard
  * API. Rejects when the image cannot be loaded or written — callers keep the
