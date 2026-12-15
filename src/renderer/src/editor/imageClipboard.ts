@@ -1,5 +1,5 @@
 import { isWebUi } from '../uiMode'
-import { imageClipboardSource, resolveImageSrc } from './imageNodeView'
+import { imageClipboardSource, resolveImageSrc } from './imageSource'
 
 export interface CopyImageInput {
   /** Markdown `src` of the image node. */
@@ -73,6 +73,16 @@ async function imagePngBlob(input: CopyImageInput): Promise<Blob> {
   return await rasterizeToPng(new Blob([new Uint8Array(data)], { type: mime }))
 }
 
+/** HTML/plain-text fallbacks for an image copy (used by the hover Copy button). */
+export function imageCopyFallbacks(src: string, alt: string): { html: string; text: string } {
+  const holder = document.createElement('div')
+  const img = document.createElement('img')
+  img.setAttribute('src', src)
+  if (alt) img.setAttribute('alt', alt)
+  holder.appendChild(img)
+  return { html: holder.innerHTML, text: `![${alt}](${src})` }
+}
+
 /**
  * Put the image bitmap (plus HTML/plain-text fallbacks) on the system clipboard.
  * Desktop writes through the main process; the web UI uses the Async Clipboard
@@ -97,6 +107,7 @@ export function copyImageToClipboard(input: CopyImageInput): Promise<void> {
   }
   return imagePngBlob(input).then(async (png) => {
     const data = new Uint8Array(await png.arrayBuffer())
-    await window.ptnotes.clipboard.writeImage(data, input.html, input.text)
+    const source = imageClipboardSource(input.src, input.projectPath)
+    await window.ptnotes.clipboard.writeImage(data, input.html, input.text, source ?? undefined)
   })
 }

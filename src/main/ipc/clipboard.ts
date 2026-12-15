@@ -1,6 +1,8 @@
-import { clipboard, ClipboardItem, net } from 'electron'
+import { app, clipboard, ClipboardItem, net } from 'electron'
+import { createHash } from 'crypto'
 import { promises as fs } from 'fs'
-import { basename, extname } from 'path'
+import { basename, extname, join } from 'path'
+import { pathToFileURL } from 'url'
 import { isImageFile } from '@shared/filesExplorer'
 import { rpc, type InvokeCtx } from '../rpc/registry'
 
@@ -65,6 +67,33 @@ async function readImageSource(source: string): Promise<{ data: Uint8Array; mime
   return { data: new Uint8Array(await fs.readFile(filePath)), mime: imageMime(filePath) }
 }
 
+/** Absolute local path behind a source (plain path or `ptfile://`), or null for URLs. */
+function localSourcePath(source: string | undefined): string | null {
+  if (!source) return null
+  if (/^ptfile:/i.test(source)) return fromPtFileUrl(source)
+  if (/^(https?|data):/i.test(source)) return null
+  return source
+}
+
+/**
+ * File URL to put beside the bitmap, so "paste as file" targets (Finder,
+ * attachments, upload fields) receive the image file. Pasting the original
+ * file keeps its real format; clipboard-only sources (data:/remote, or a
+ * converted non-PNG) are materialized as a PNG in the temp folder.
+ */
+async function clipboardFileUrl(data: Uint8Array, source?: string): Promise<string | null> {
+  const localPath = localSourcePath(source)
+  if (localPath) {
+    const stat = await fs.stat(localPath).catch(() => null)
+    if (stat?.isFile()) return pathToFileURL(localPath).href
+  }
+  const hash = createHash('sha256').update(data).digest('hex').slice(0, 16)
+  const tempPath = join(app.getPath('temp'), `ptnotes-copy-${hash}.png`)
+  const stat = await fs.stat(tempPath).catch(() => null)
+  if (!stat?.isFile()) await fs.writeFile(tempPath, data)
+  return pathToFileURL(tempPath).href
+}
+
 export function registerClipboardIpc(): void {
   rpc.handle('clipboard:readImage', async (ctx: InvokeCtx, source: string) => {
     if (ctx.platform.mode === 'web') throw new Error('Clipboard image access is desktop-only.')
@@ -74,12 +103,12 @@ export function registerClipboardIpc(): void {
 
   rpc.handle(
     'clipboard:writeImage',
-    async (ctx: InvokeCtx, data: Uint8Array, html: string, text: string) => {
+    async (ctx: InvokeCtx, data: Uint8Array, html: string, text: string, source?: string) => {
       if (ctx.platform.mode === 'web') throw new Error('Clipboard image access is desktop-only.')
       if (!(data instanceof Uint8Array) || data.byteLength === 0) {
         throw new Error('Invalid image payload.')
       }
-      const items: Record<string, Blob> = {
+      const items: Record<string, Blob | string> = {
         'image/png': new Blob([new Uint8Array(data)], { type: 'image/png' })
       }
       if (typeof html === 'string' && html) {
@@ -87,6 +116,14 @@ export function registerClipboardIpc(): void {
       }
       if (typeof text === 'string' && text) {
         items['text/plain'] = new Blob([text], { type: 'text/plain' })
+      }
+      const fileUrl = await clipboardFileUrl(data, typeof source === 'string' ? source : undefined)
+      if (fileUrl) {
+        items[
+          process.platform === 'darwin'
+            ? 'electron application/osclipboard;format="public.file-url"'
+            : 'text/uri-list'
+        ] = fileUrl
       }
       await clipboard.write([new ClipboardItem(items)])
     }

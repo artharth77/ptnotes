@@ -416,9 +416,9 @@ export function createApi(t: Transport) {
       /** Bytes + MIME of an image source (absolute path, `ptfile:`, `http(s):` or `data:`). */
       readImage: (source: string): Promise<{ data: Uint8Array; mime: string }> =>
         invoke('clipboard:readImage', source),
-      /** Put a PNG bitmap (plus HTML/plain-text fallbacks) on the system clipboard. */
-      writeImage: (data: Uint8Array, html: string, text: string): Promise<void> =>
-        invoke('clipboard:writeImage', data, html, text)
+      /** Put a PNG bitmap (plus HTML/plain-text and file fallbacks) on the system clipboard. */
+      writeImage: (data: Uint8Array, html: string, text: string, source?: string): Promise<void> =>
+        invoke('clipboard:writeImage', data, html, text, source)
     },
 
     modules: {

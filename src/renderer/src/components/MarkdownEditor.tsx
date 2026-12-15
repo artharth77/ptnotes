@@ -44,6 +44,7 @@ import { EditorContent, useEditor, useEditorState } from '@tiptap/react'
 import type { Editor } from '@tiptap/react'
 import { BubbleMenu } from '@tiptap/react/menus'
 import { PluginKey, NodeSelection, TextSelection } from '@tiptap/pm/state'
+import { Fragment, Slice, type Node as PMNode } from '@tiptap/pm/model'
 import type { EditorView } from '@tiptap/pm/view'
 import StarterKit from '@tiptap/starter-kit'
 import { Markdown } from '@tiptap/markdown'
@@ -511,18 +512,21 @@ function insertImageNodes(
 }
 
 /**
- * Cmd/Ctrl+C (or X) with an image node selected: keep the editor's HTML/text
- * payload but also put the actual bitmap on the clipboard for other apps.
+ * Cmd/Ctrl+C (or X) on an image: keep the editor's HTML/text payload but also
+ * put the actual bitmap (and its file) on the clipboard for other apps. Matches
+ * a node selection, a selection whose only content is one image, and a caret
+ * sitting right next to an image.
  */
 function handleImageClipboard(view: EditorView, event: ClipboardEvent, cut: boolean): boolean {
-  const selection = view.state.selection
-  if (!(selection instanceof NodeSelection) || selection.node.type.name !== 'image') return false
-  const src = (selection.node.attrs.src as string) ?? ''
+  const picked = selectedImage(view)
+  if (!picked) return false
+  const { node, pos } = picked
+  const src = (node.attrs.src as string) ?? ''
   if (!src) return false
-  const alt = (selection.node.attrs.alt as string) ?? ''
+  const alt = (node.attrs.alt as string) ?? ''
 
   event.preventDefault()
-  const { dom } = view.serializeForClipboard(selection.content())
+  const { dom } = view.serializeForClipboard(new Slice(Fragment.from(node), 0, 0))
   const html = dom.innerHTML
   const text = `![${alt}](${src})`
   event.clipboardData?.setData('text/html', html)
@@ -535,9 +539,43 @@ function handleImageClipboard(view: EditorView, event: ClipboardEvent, cut: bool
   })
 
   if (cut) {
-    view.dispatch(view.state.tr.deleteSelection().scrollIntoView().setMeta('uiEvent', 'cut'))
+    const tr = view.state.tr
+    if (pos == null) tr.deleteSelection()
+    else tr.delete(pos, pos + node.nodeSize)
+    view.dispatch(tr.scrollIntoView().setMeta('uiEvent', 'cut'))
   }
   return true
+}
+
+/** The image node the copy/cut should target, plus its position when known. */
+function selectedImage(view: EditorView): { node: PMNode; pos: number | null } | null {
+  const selection = view.state.selection
+  if (selection instanceof NodeSelection) {
+    return selection.node.type.name === 'image'
+      ? { node: selection.node, pos: selection.from }
+      : null
+  }
+  if (!selection.empty) {
+    const node = onlyImageNode(selection.content().content)
+    return node ? { node, pos: null } : null
+  }
+  const { $from } = selection
+  if ($from.nodeBefore?.type.name === 'image') {
+    return { node: $from.nodeBefore, pos: $from.pos - $from.nodeBefore.nodeSize }
+  }
+  if ($from.nodeAfter?.type.name === 'image') {
+    return { node: $from.nodeAfter, pos: $from.pos }
+  }
+  return null
+}
+
+/** The image node when a fragment's sole content is one image (possibly wrapped in a block). */
+function onlyImageNode(fragment: Fragment): PMNode | null {
+  if (fragment.childCount !== 1) return null
+  const child = fragment.firstChild
+  if (!child) return null
+  if (child.type.name === 'image') return child
+  return child.isLeaf ? null : onlyImageNode(child.content)
 }
 
 function FormatButtons({
