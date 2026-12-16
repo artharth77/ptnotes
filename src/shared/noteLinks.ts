@@ -1,4 +1,24 @@
 import { slugify } from './slug'
+import type { NoteMeta } from './types'
+
+/**
+ * Resolves a note link name against the note list: exact id/name, then the
+ * filename-format slug. Only `.md` links may fall back to a substring match.
+ */
+export function resolveNoteByName(
+  notes: NoteMeta[],
+  name: string,
+  options?: { substring?: boolean }
+): NoteMeta | undefined {
+  const slug = slugify(name)
+  return (
+    notes.find((n) => n.id === name) ??
+    notes.find((n) => n.name === name) ??
+    notes.find((n) => n.id === slug) ??
+    notes.find((n) => n.name === slug) ??
+    (options?.substring ? notes.find((n) => n.name.includes(slug)) : undefined)
+  )
+}
 
 /**
  * `[text](note.md)` — a relative, scheme-less markdown link ending in `.md` is

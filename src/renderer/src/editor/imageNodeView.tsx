@@ -86,8 +86,8 @@ function ImageView(props: ReactNodeViewProps): React.JSX.Element {
               title="Copy image"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
-                const { html, text } = imageCopyFallbacks(src, alt)
-                void copyImageToClipboard({ src, alt, projectPath, html, text })
+                const { html } = imageCopyFallbacks(src, alt)
+                void copyImageToClipboard({ src, alt, projectPath, html })
                   .then(() => flashCopiedImage(frameRef.current))
                   .catch((err: unknown) => {
                     console.warn('[clipboard] image copy failed:', err)
