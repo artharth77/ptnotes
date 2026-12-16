@@ -75,6 +75,24 @@ function localSourcePath(source: string | undefined): string | null {
   return source
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
+/**
+ * Standard image-copy HTML (`<img src>`), like the fragment a browser puts on
+ * the clipboard. The URL is absolute so Word/Pages — which paste the HTML flavor
+ * rather than the bitmap — can resolve it; a relative `src` silently pastes
+ * nothing.
+ */
+function imageHtml(fileUrl: string, alt: string): string {
+  return `<meta charset="utf-8"><img src="${escapeHtml(fileUrl)}" alt="${escapeHtml(alt)}"/>`
+}
+
 /**
  * File URL to put beside the bitmap, so "paste as file" targets (Finder,
  * attachments, upload fields) receive the image file. Pasting the original
@@ -103,22 +121,22 @@ export function registerClipboardIpc(): void {
 
   rpc.handle(
     'clipboard:writeImage',
-    async (ctx: InvokeCtx, data: Uint8Array, html: string, text: string, source?: string) => {
+    async (ctx: InvokeCtx, data: Uint8Array, source?: string, alt?: string) => {
       if (ctx.platform.mode === 'web') throw new Error('Clipboard image access is desktop-only.')
       if (!(data instanceof Uint8Array) || data.byteLength === 0) {
         throw new Error('Invalid image payload.')
       }
+      // Standard image copy: the PNG bitmap, an HTML <img> with an absolute file
+      // URL (Word/Pages paste this flavor), and the file reference for Finder and
+      // attachment/upload targets. No plain-text flavor — that only pasted markdown.
       const items: Record<string, Blob | string> = {
         'image/png': new Blob([new Uint8Array(data)], { type: 'image/png' })
       }
-      if (typeof html === 'string' && html) {
-        items['text/html'] = new Blob([html], { type: 'text/html' })
-      }
-      if (typeof text === 'string' && text) {
-        items['text/plain'] = new Blob([text], { type: 'text/plain' })
-      }
       const fileUrl = await clipboardFileUrl(data, typeof source === 'string' ? source : undefined)
       if (fileUrl) {
+        items['text/html'] = new Blob([imageHtml(fileUrl, typeof alt === 'string' ? alt : '')], {
+          type: 'text/html'
+        })
         items[
           process.platform === 'darwin'
             ? 'electron application/osclipboard;format="public.file-url"'

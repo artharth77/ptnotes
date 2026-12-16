@@ -470,11 +470,23 @@ interface InsertedImage {
 
 /** Copy image files into the project gallery; returns the stored names. */
 async function importImagesToGallery(files: File[]): Promise<InsertedImage[]> {
-  const project = useAppStore.getState().activeProject
+  const state = useAppStore.getState()
+  const project = state.activeProject
   if (!project) return []
+  const projectPath = state.projects.find((p) => p.name === project)?.path ?? null
+  const galleryDir = projectPath
+    ? `${projectPath.replace(/\\/g, '/').replace(/\/$/, '')}/notes/images/`
+    : null
   const out: InsertedImage[] = []
   for (const file of files) {
     const path = window.ptnotes.files.getPathForFile(file)
+    const normalized = path?.replace(/\\/g, '/').replace(/\/$/, '') ?? null
+    // A pasted image that already lives in this gallery (copied inside PTNotes)
+    // is reused in place instead of being duplicated.
+    if (normalized && galleryDir && normalized.startsWith(galleryDir)) {
+      out.push({ name: normalized.slice(galleryDir.length), alt: altFromFileName(file.name) })
+      continue
+    }
     try {
       const name = path
         ? await window.ptnotes.gallery.import(project, path, file.name)
@@ -512,10 +524,11 @@ function insertImageNodes(
 }
 
 /**
- * Cmd/Ctrl+C (or X) on an image: keep the editor's HTML/text payload but also
- * put the actual bitmap (and its file) on the clipboard for other apps. Matches
- * a node selection, a selection whose only content is one image, and a caret
- * sitting right next to an image.
+ * Cmd/Ctrl+C (or X) on an image: replace the clipboard with a standard image
+ * copy (PNG bitmap, HTML `<img>` with an absolute file URL, and the image file)
+ * so other apps paste the picture or the file instead of an HTML fragment with
+ * an unresolvable `src`. Matches a node selection, a selection whose only
+ * content is one image, and a caret sitting right next to an image.
  */
 function handleImageClipboard(view: EditorView, event: ClipboardEvent, cut: boolean): boolean {
   const picked = selectedImage(view)
@@ -525,20 +538,20 @@ function handleImageClipboard(view: EditorView, event: ClipboardEvent, cut: bool
   if (!src) return false
   const alt = (node.attrs.alt as string) ?? ''
 
+  // The image write owns the clipboard; the web UI still needs the editor's own
+  // HTML/plain-text payload because the Async Clipboard write happens there.
   event.preventDefault()
   const { dom } = view.serializeForClipboard(new Slice(Fragment.from(node), 0, 0))
   const html = dom.innerHTML
   const text = `![${alt}](${src})`
-  event.clipboardData?.setData('text/html', html)
-  event.clipboardData?.setData('text/plain', text)
 
   const state = useAppStore.getState()
   const projectPath = state.projects.find((p) => p.name === state.activeProject)?.path ?? null
   const frame = cut ? null : imageFrameAt(view, pos)
-  void copyImageToClipboard({ src, projectPath, html, text })
+  void copyImageToClipboard({ src, alt, projectPath, html, text })
     .then(() => flashCopiedImage(frame))
     .catch((err: unknown) => {
-      // Best effort: the HTML/plain-text payload set above stays on the clipboard.
+      // Nothing else is on the clipboard, so make the failure visible.
       console.warn('[clipboard] image copy failed:', err)
     })
 

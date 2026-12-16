@@ -4,6 +4,8 @@ import { imageClipboardSource, resolveImageSrc } from './imageSource'
 export interface CopyImageInput {
   /** Markdown `src` of the image node. */
   src: string
+  /** Alt text of the image, written into the clipboard HTML. */
+  alt: string
   /** Absolute path of the active project (for gallery-relative `images/…` srcs). */
   projectPath: string | null
   /** HTML fallback (the editor's own slice serialization). */
@@ -101,10 +103,10 @@ export function flashCopiedImage(frame: HTMLElement | null | undefined): void {
 }
 
 /**
- * Put the image bitmap (plus HTML/plain-text fallbacks) on the system clipboard.
- * Desktop writes through the main process; the web UI uses the Async Clipboard
- * API. Rejects when the image cannot be loaded or written — callers keep the
- * text fallback they already set on the copy event.
+ * Put the image on the system clipboard as a standard image copy (PNG bitmap,
+ * an HTML `<img>` with an absolute file URL, and the image file). Desktop writes
+ * through the main process; the web UI uses the Async Clipboard API. Rejects when
+ * the image cannot be loaded or written.
  */
 export function copyImageToClipboard(input: CopyImageInput): Promise<void> {
   if (isWebUi()) {
@@ -125,6 +127,6 @@ export function copyImageToClipboard(input: CopyImageInput): Promise<void> {
   return imagePngBlob(input).then(async (png) => {
     const data = new Uint8Array(await png.arrayBuffer())
     const source = imageClipboardSource(input.src, input.projectPath)
-    await window.ptnotes.clipboard.writeImage(data, input.html, input.text, source ?? undefined)
+    await window.ptnotes.clipboard.writeImage(data, source ?? undefined, input.alt || undefined)
   })
 }
