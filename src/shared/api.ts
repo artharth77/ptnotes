@@ -412,6 +412,15 @@ export function createApi(t: Transport) {
         invoke('gallery:delete', project, name)
     },
 
+    clipboard: {
+      /** Bytes + MIME of an image source (absolute path, `ptfile:`, `http(s):` or `data:`). */
+      readImage: (source: string): Promise<{ data: Uint8Array; mime: string }> =>
+        invoke('clipboard:readImage', source),
+      /** Put a standard image copy (PNG bitmap, HTML <img>, file reference) on the clipboard. */
+      writeImage: (data: Uint8Array, source?: string, alt?: string): Promise<void> =>
+        invoke('clipboard:writeImage', data, source, alt)
+    },
+
     modules: {
       list: (project: string): Promise<ModuleRun[]> => invoke('modules:list', project),
       listAvailable: (): Promise<ModuleSettings[]> => invoke('modules:listAvailable'),

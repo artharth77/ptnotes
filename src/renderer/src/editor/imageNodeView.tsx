@@ -1,51 +1,20 @@
 /* eslint-disable react-refresh/only-export-components -- the file exports one TipTap extension built around its (non-exported) node view component */
-import { useState } from 'react'
-import { mdiTrashCanOutline, mdiFullscreen, mdiKeyboardReturn } from '@mdi/js'
+import { useRef, useState } from 'react'
+import { mdiContentCopy, mdiTrashCanOutline, mdiFullscreen, mdiKeyboardReturn } from '@mdi/js'
 import Image from '@tiptap/extension-image'
 import { NodeViewWrapper, ReactNodeViewRenderer, type ReactNodeViewProps } from '@tiptap/react'
 import { TextSelection } from '@tiptap/pm/state'
 import { MdiIcon } from '../components/MdiIcon'
 import { ImageViewer } from '../components/ImageViewer'
 import { useAppStore } from '../store/useAppStore'
-import { isWebUi } from '../uiMode'
+import { copyImageToClipboard, flashCopiedImage, imageCopyFallbacks } from './imageClipboard'
+import { resolveImageSrc } from './imageSource'
+
+export { imageClipboardSource, ptFileUrl, resolveImageSrc } from './imageSource'
 
 /** Path of the active project, or null when no project is open. */
 export function useActiveProjectPath(): string | null {
   return useAppStore((s) => s.projects.find((p) => p.name === s.activeProject)?.path ?? null)
-}
-
-/** Turn a legacy `ptfile://local/…` URL back into an absolute path. */
-function fromPtFileUrl(url: string): string {
-  const path = decodeURIComponent(url.replace(/^ptfile:\/\//i, '')).replace(/^local/, '')
-  return /^\/[a-zA-Z]:\//.test(path) ? path.replace(/^\//, '') : path
-}
-
-/**
- * URL for an absolute local file: `ptfile://` in the desktop app, `/api/file`
- * (same-origin, root-restricted) in the web UI.
- */
-export function ptFileUrl(absPath: string): string {
-  if (isWebUi()) return `/api/file?path=${encodeURIComponent(absPath)}`
-  if (/^[a-zA-Z]:/.test(absPath)) return `ptfile://local/${absPath.replace(/\\/g, '/')}`
-  return `ptfile://local${absPath}`
-}
-
-/**
- * Resolve a markdown image src to a URL the renderer can load. Absolute local
- * paths go through the `ptfile://` protocol (or `/api/file` in the web UI);
- * relative paths (e.g. gallery images) resolve against `<project>/notes/`.
- */
-export function resolveImageSrc(src: string, projectPath: string | null): string {
-  if (!src) return src
-  if (/^(https?|data):/i.test(src)) return src
-  if (/^ptfile:/i.test(src)) return isWebUi() ? ptFileUrl(fromPtFileUrl(src)) : src
-  if (/^[a-zA-Z]:/.test(src)) return ptFileUrl(src)
-  if (src.startsWith('/')) return ptFileUrl(src)
-  if (projectPath) {
-    const base = `${projectPath.replace(/\\/g, '/').replace(/\/$/, '')}/notes`
-    return ptFileUrl(`${base}/${src.replace(/^\.\//, '')}`)
-  }
-  return src
 }
 
 /** Insert an empty paragraph right after this image and move the caret into it. */
@@ -75,10 +44,12 @@ function ImageView(props: ReactNodeViewProps): React.JSX.Element {
   const alt = (props.node.attrs.alt as string) ?? ''
   const projectPath = useActiveProjectPath()
   const [lightbox, setLightbox] = useState(false)
+  const frameRef = useRef<HTMLDivElement>(null)
   const resolved = resolveImageSrc(src, projectPath)
   return (
     <NodeViewWrapper className="editor-image" as="div">
       <div
+        ref={frameRef}
         className={`editor-image-frame${props.selected ? ' selected' : ''}`}
         contentEditable={false}
       >
@@ -109,6 +80,22 @@ function ImageView(props: ReactNodeViewProps): React.JSX.Element {
             </button>
           </div>
           <div className="editor-image-group">
+            <button
+              type="button"
+              className="editor-image-btn"
+              title="Copy image"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                const { html, text } = imageCopyFallbacks(src, alt)
+                void copyImageToClipboard({ src, alt, projectPath, html, text })
+                  .then(() => flashCopiedImage(frameRef.current))
+                  .catch((err: unknown) => {
+                    console.warn('[clipboard] image copy failed:', err)
+                  })
+              }}
+            >
+              <MdiIcon path={mdiContentCopy} size={16} />
+            </button>
             <button
               type="button"
               className="editor-image-btn"

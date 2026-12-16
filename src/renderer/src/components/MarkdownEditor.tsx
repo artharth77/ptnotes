@@ -43,7 +43,9 @@ import {
 import { EditorContent, useEditor, useEditorState } from '@tiptap/react'
 import type { Editor } from '@tiptap/react'
 import { BubbleMenu } from '@tiptap/react/menus'
-import { PluginKey, TextSelection } from '@tiptap/pm/state'
+import { PluginKey, NodeSelection, TextSelection } from '@tiptap/pm/state'
+import { Fragment, Slice, type Node as PMNode } from '@tiptap/pm/model'
+import type { EditorView } from '@tiptap/pm/view'
 import StarterKit from '@tiptap/starter-kit'
 import { Markdown } from '@tiptap/markdown'
 import Placeholder from '@tiptap/extension-placeholder'
@@ -67,6 +69,7 @@ import { codeBlockSelectAll } from '../editor/mermaidCodeBlock'
 import { setEditorSelectAllHandler } from '../editor/selectAll'
 import { MermaidCodeBlock } from '../editor/mermaidNodeView'
 import { EditorImage } from '../editor/imageNodeView'
+import { copyImageToClipboard, flashCopiedImage } from '../editor/imageClipboard'
 import { WikiLink, filterNoteMatches, findWikiTrigger, wikiLinkName } from '../editor/wikiLink'
 import { noteNameFromMdHref } from '@shared/noteLinks'
 import { WikiLinkStatus, wikiLinkStatusKey } from '../editor/wikiLinkStatus'
@@ -467,11 +470,23 @@ interface InsertedImage {
 
 /** Copy image files into the project gallery; returns the stored names. */
 async function importImagesToGallery(files: File[]): Promise<InsertedImage[]> {
-  const project = useAppStore.getState().activeProject
+  const state = useAppStore.getState()
+  const project = state.activeProject
   if (!project) return []
+  const projectPath = state.projects.find((p) => p.name === project)?.path ?? null
+  const galleryDir = projectPath
+    ? `${projectPath.replace(/\\/g, '/').replace(/\/$/, '')}/notes/images/`
+    : null
   const out: InsertedImage[] = []
   for (const file of files) {
     const path = window.ptnotes.files.getPathForFile(file)
+    const normalized = path?.replace(/\\/g, '/').replace(/\/$/, '') ?? null
+    // A pasted image that already lives in this gallery (copied inside PTNotes)
+    // is reused in place instead of being duplicated.
+    if (normalized && galleryDir && normalized.startsWith(galleryDir)) {
+      out.push({ name: normalized.slice(galleryDir.length), alt: altFromFileName(file.name) })
+      continue
+    }
     try {
       const name = path
         ? await window.ptnotes.gallery.import(project, path, file.name)
@@ -506,6 +521,98 @@ function insertImageNodes(
     tr = tr.replaceSelectionWith(nodeType.create({ src: `images/${img.name}`, alt: img.alt }))
   }
   view.dispatch(tr.scrollIntoView())
+}
+
+/**
+ * Cmd/Ctrl+C (or X) on an image: replace the clipboard with a standard image
+ * copy (PNG bitmap, HTML `<img>` with an absolute file URL, and the image file)
+ * so other apps paste the picture or the file instead of an HTML fragment with
+ * an unresolvable `src`. Matches a node selection, a selection whose only
+ * content is one image, and a caret sitting right next to an image.
+ */
+function handleImageClipboard(view: EditorView, event: ClipboardEvent, cut: boolean): boolean {
+  const picked = selectedImage(view)
+  if (!picked) return false
+  const { node, pos } = picked
+  const src = (node.attrs.src as string) ?? ''
+  if (!src) return false
+  const alt = (node.attrs.alt as string) ?? ''
+
+  // The image write owns the clipboard; the web UI still needs the editor's own
+  // HTML/plain-text payload because the Async Clipboard write happens there.
+  event.preventDefault()
+  const { dom } = view.serializeForClipboard(new Slice(Fragment.from(node), 0, 0))
+  const html = dom.innerHTML
+  const text = `![${alt}](${src})`
+
+  const state = useAppStore.getState()
+  const projectPath = state.projects.find((p) => p.name === state.activeProject)?.path ?? null
+  const frame = cut ? null : imageFrameAt(view, pos)
+  void copyImageToClipboard({ src, alt, projectPath, html, text })
+    .then(() => flashCopiedImage(frame))
+    .catch((err: unknown) => {
+      // Nothing else is on the clipboard, so make the failure visible.
+      console.warn('[clipboard] image copy failed:', err)
+    })
+
+  if (cut) {
+    const tr = view.state.tr
+    if (pos == null) tr.deleteSelection()
+    else tr.delete(pos, pos + node.nodeSize)
+    view.dispatch(tr.scrollIntoView().setMeta('uiEvent', 'cut'))
+  }
+  return true
+}
+
+/** The `.editor-image-frame` element of the copied image, when it can be found. */
+function imageFrameAt(view: EditorView, pos: number | null): HTMLElement | null {
+  if (pos != null) {
+    const dom = view.nodeDOM(pos)
+    if (dom instanceof HTMLElement) {
+      const frame = dom.classList.contains('editor-image-frame')
+        ? dom
+        : dom.querySelector<HTMLElement>('.editor-image-frame')
+      if (frame) return frame
+    }
+  }
+  const frames = view.dom.querySelectorAll<HTMLElement>('.editor-image-frame')
+  if (frames.length === 1) return frames[0]
+  const selection = window.getSelection()
+  for (const frame of frames) {
+    if (selection?.containsNode(frame, true)) return frame
+  }
+  return null
+}
+
+/** The image node the copy/cut should target, plus its position when known. */
+function selectedImage(view: EditorView): { node: PMNode; pos: number | null } | null {
+  const selection = view.state.selection
+  if (selection instanceof NodeSelection) {
+    return selection.node.type.name === 'image'
+      ? { node: selection.node, pos: selection.from }
+      : null
+  }
+  if (!selection.empty) {
+    const node = onlyImageNode(selection.content().content)
+    return node ? { node, pos: null } : null
+  }
+  const { $from } = selection
+  if ($from.nodeBefore?.type.name === 'image') {
+    return { node: $from.nodeBefore, pos: $from.pos - $from.nodeBefore.nodeSize }
+  }
+  if ($from.nodeAfter?.type.name === 'image') {
+    return { node: $from.nodeAfter, pos: $from.pos }
+  }
+  return null
+}
+
+/** The image node when a fragment's sole content is one image (possibly wrapped in a block). */
+function onlyImageNode(fragment: Fragment): PMNode | null {
+  if (fragment.childCount !== 1) return null
+  const child = fragment.firstChild
+  if (!child) return null
+  if (child.type.name === 'image') return child
+  return child.isLeaf ? null : onlyImageNode(child.content)
 }
 
 function FormatButtons({
@@ -782,6 +889,10 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
           if (images.length) insertImageNodes(view, images)
         })
         return true
+      },
+      handleDOMEvents: {
+        copy: (view, event) => handleImageClipboard(view, event as ClipboardEvent, false),
+        cut: (view, event) => handleImageClipboard(view, event as ClipboardEvent, true)
       }
     },
     onTransaction() {

@@ -16,6 +16,7 @@ import { registerDashboardIpc } from './ipc/dashboard'
 import { registerAiIpc, createSessionRegistry } from './ipc/ai'
 import { registerFilesIpc } from './ipc/files'
 import { registerGalleryIpc } from './ipc/gallery'
+import { registerClipboardIpc } from './ipc/clipboard'
 import { registerSettingsIpc } from './ipc/settings'
 import { registerSkillsIpc } from './ipc/skills'
 import { registerModulesIpc } from './ipc/modules'
@@ -522,6 +523,7 @@ async function initCore(): Promise<PTNotesService> {
   registerAiIpc(registry, configStore, service)
   registerFilesIpc(service, registry, configStore)
   registerGalleryIpc(service)
+  registerClipboardIpc()
   registerSettingsIpc(service, settingsStore, (newRoot) => {
     botsStoreRef?.setRootDir(newRoot)
     jobsStoreRef?.setRootDir(newRoot)
