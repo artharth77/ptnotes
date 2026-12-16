@@ -20,7 +20,8 @@ import {
   findWikiTrigger,
   wikiLinkName
 } from '../src/renderer/src/editor/wikiLink'
-import { noteNameFromMdHref } from '../src/shared/noteLinks'
+import { noteNameFromMdHref, resolveNoteByName } from '../src/shared/noteLinks'
+import { clipboardImageFiles } from '../src/renderer/src/editor/imagePaste'
 import { WikiLinkStatus, wikiLinkStatusKey } from '../src/renderer/src/editor/wikiLinkStatus'
 
 const lowlight = createLowlight()
@@ -1026,5 +1027,56 @@ console.log('WIKI LINK STATUS TESTS PASSED — unresolved links carry the missin
   assert.equal(noteNameFromMdHref('#welcome.md'), null, 'anchor is not a note link')
   assert.equal(noteNameFromMdHref('welcome.txt'), null, 'non-.md link is ignored')
   assert.equal(noteNameFromMdHref('.md'), null, 'bare extension has no name')
+
+  const notes = [
+    { id: 'test-plan', name: 'test-plan', updatedAt: 0, createdAt: 0, starred: false },
+    { id: 'my-note', name: 'my-note', updatedAt: 0, createdAt: 0, starred: false }
+  ]
+  assert.equal(
+    resolveNoteByName(notes, 'test'),
+    undefined,
+    'missing exact note does not fall back to a substring match'
+  )
+  assert.equal(
+    resolveNoteByName(notes, 'My Note')?.id,
+    'my-note',
+    'note name resolves through the filename slug'
+  )
+  assert.equal(
+    resolveNoteByName(notes, 'test', { substring: true })?.id,
+    'test-plan',
+    '.md links keep the substring fallback'
+  )
 }
 console.log('NOTE .MD LINK TESTS PASSED — relative/decoded names, scheme and absolute rejected')
+
+// clipboard image paste: files and items, extensionless/nameless image files
+{
+  const named = new File([new Uint8Array([1])], 'shot.png', { type: 'image/png' })
+  const extensionless = new File([new Uint8Array([2])], 'blob', { type: 'image/png' })
+  const noName = new File([new Uint8Array([3])], '', { type: 'image/jpeg' })
+  const textFile = new File(['hi'], 'note.txt', { type: 'text/plain' })
+  const clipboard = {
+    files: [named, textFile],
+    items: [
+      { kind: 'file', type: 'image/png', getAsFile: () => extensionless },
+      { kind: 'file', type: 'image/jpeg', getAsFile: () => noName },
+      { kind: 'string', type: 'text/plain', getAsFile: () => null }
+    ]
+  } as unknown as Pick<DataTransfer, 'files' | 'items'>
+  const imgs = clipboardImageFiles(clipboard)
+  assert.deepEqual(
+    imgs.map((f) => f.name),
+    ['shot.png', 'blob.png', 'image.jpg'],
+    'paste reads files and clipboard items and normalizes image extensions'
+  )
+  assert.equal(
+    clipboardImageFiles({
+      files: [named],
+      items: [{ kind: 'file', type: 'image/png', getAsFile: () => named }]
+    } as unknown as Pick<DataTransfer, 'files' | 'items'>).length,
+    1,
+    'the same image in files and items is not duplicated'
+  )
+}
+console.log('CLIPBOARD IMAGE PASTE TESTS PASSED — files + items, missing names fixed')

@@ -10,8 +10,6 @@ export interface CopyImageInput {
   projectPath: string | null
   /** HTML fallback (the editor's own slice serialization). */
   html: string
-  /** Plain-text fallback, pasted into text-only targets. */
-  text: string
 }
 
 function canvasPng(canvas: HTMLCanvasElement): Promise<Blob> {
@@ -80,14 +78,14 @@ async function imagePngBlob(input: CopyImageInput): Promise<Blob> {
   return await rasterizeToPng(new Blob([new Uint8Array(data)], { type: mime }))
 }
 
-/** HTML/plain-text fallbacks for an image copy (used by the hover Copy button). */
-export function imageCopyFallbacks(src: string, alt: string): { html: string; text: string } {
+/** HTML fallback for an image copy (used by the hover Copy button). */
+export function imageCopyFallbacks(src: string, alt: string): { html: string } {
   const holder = document.createElement('div')
   const img = document.createElement('img')
   img.setAttribute('src', src)
   if (alt) img.setAttribute('alt', alt)
   holder.appendChild(img)
-  return { html: holder.innerHTML, text: `![${alt}](${src})` }
+  return { html: holder.innerHTML }
 }
 
 /**
@@ -119,8 +117,7 @@ export function copyImageToClipboard(input: CopyImageInput): Promise<void> {
     return navigator.clipboard.write([
       new ClipboardItem({
         'image/png': png,
-        ...(input.html ? { 'text/html': new Blob([input.html], { type: 'text/html' }) } : {}),
-        ...(input.text ? { 'text/plain': new Blob([input.text], { type: 'text/plain' }) } : {})
+        ...(input.html ? { 'text/html': new Blob([input.html], { type: 'text/html' }) } : {})
       })
     ])
   }

@@ -16,6 +16,8 @@
 
 ### Fixed
 
+- **Notes: `[[test]]` links only open the exact note** — a missing exact note no longer resolves to the first `test-…` note; the link renders as a new note and Cmd/Ctrl+click creates it. `.md` links keep their substring fallback.
+- **Notes: pasting an image in the web UI always inserts the picture** — the paste handler reads image files from both `clipboardData.files` and `clipboardData.items` and names extensionless/nameless browser image files from their MIME type, while the web clipboard write no longer adds a `text/plain` markdown flavor. A repeated paste can no longer fall back to literal `![…](…)` text instead of the image.
 - **Notes: manually typed `[[links]]` no longer leave literal brackets around the chip** — typing a closing `]` now commits the typed name and auto-closes the link (a habitually typed second `]` is ignored), and the whole `[[…]]` token becomes the link chip instead of leaving the surrounding brackets as text. Link text is also normalized to the note filename format (slugified), and existing `[[Name]]` links are normalized on load, so a link always matches its note file.
 - **Kanban: links inside card comments now open their destination** — `note:`, `plan:` and `kanban:` links in a card's comments are clickable again. A note or plan link closes the card and switches to its tab, a kanban link swaps the editor to the linked card, and `file:` links reveal the file without leaving the card. When the card has unsaved field edits (or a new card has been drafted), a confirmation offers **Cancel**, **Don't save** (discard and follow the link) or **Save** (persist first, then follow the link); read-only archived cards and cards with no changes navigate immediately.
 

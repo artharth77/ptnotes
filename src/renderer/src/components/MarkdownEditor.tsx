@@ -71,7 +71,8 @@ import { MermaidCodeBlock } from '../editor/mermaidNodeView'
 import { EditorImage } from '../editor/imageNodeView'
 import { copyImageToClipboard, flashCopiedImage } from '../editor/imageClipboard'
 import { WikiLink, filterNoteMatches, findWikiTrigger, wikiLinkName } from '../editor/wikiLink'
-import { noteNameFromMdHref } from '@shared/noteLinks'
+import { clipboardImageFiles } from '../editor/imagePaste'
+import { noteNameFromMdHref, resolveNoteByName } from '@shared/noteLinks'
 import { WikiLinkStatus, wikiLinkStatusKey } from '../editor/wikiLinkStatus'
 import { GalleryModal } from './GalleryModal'
 import { WikiLinkPopup } from './WikiLinkPopup'
@@ -371,15 +372,15 @@ function internalNameFromHref(href: string, prefix: string): string {
   }
 }
 
-function noteLinkTooltipLabel(name: string): string {
-  const note = findNoteByName(name)
+function noteLinkTooltipLabel(name: string, substring = false): string {
+  const note = findNoteByName(name, substring)
   return note ? `Open note: ${note.name}` : `New note: ${wikiLinkName(name)}`
 }
 
 function linkTooltipLabel(href: string): string {
   if (href.startsWith('note:')) return noteLinkTooltipLabel(internalNameFromHref(href, 'note:'))
   const mdNote = noteNameFromMdHref(href)
-  if (mdNote) return noteLinkTooltipLabel(mdNote)
+  if (mdNote) return noteLinkTooltipLabel(mdNote, true)
   if (href.startsWith('skill:'))
     return `Open skill: ${slugify(internalNameFromHref(href, 'skill:'))}`
   if (href.startsWith('plan:') || href.startsWith('schedule:')) {
@@ -390,20 +391,12 @@ function linkTooltipLabel(href: string): string {
   return `Open link: ${href}`
 }
 
-function findNoteByName(name: string): NoteMeta | undefined {
-  const notes = useAppStore.getState().notes
-  const slug = slugify(name)
-  return (
-    notes.find((n) => n.id === name) ??
-    notes.find((n) => n.name === name) ??
-    notes.find((n) => n.id === slug) ??
-    notes.find((n) => n.name === slug) ??
-    notes.find((n) => n.name.includes(slug))
-  )
+function findNoteByName(name: string, substring = false): NoteMeta | undefined {
+  return resolveNoteByName(useAppStore.getState().notes, name, { substring })
 }
 
-async function openNoteByName(name: string): Promise<void> {
-  const note = findNoteByName(name)
+async function openNoteByName(name: string, substring = false): Promise<void> {
+  const note = findNoteByName(name, substring)
   if (note) {
     const st = useAppStore.getState()
     await st.selectNote(note.id)
@@ -422,7 +415,7 @@ function handleEditorLink(href: string): void {
   }
   const mdNote = noteNameFromMdHref(href)
   if (mdNote) {
-    void openNoteByName(mdNote).catch(() => {})
+    void openNoteByName(mdNote, true).catch(() => {})
     return
   }
   if (href.startsWith('plan:') || href.startsWith('schedule:')) {
@@ -538,17 +531,16 @@ function handleImageClipboard(view: EditorView, event: ClipboardEvent, cut: bool
   if (!src) return false
   const alt = (node.attrs.alt as string) ?? ''
 
-  // The image write owns the clipboard; the web UI still needs the editor's own
-  // HTML/plain-text payload because the Async Clipboard write happens there.
+  // The image write owns the clipboard; the web UI gets the editor's HTML
+  // fallback because the Async Clipboard write happens there.
   event.preventDefault()
   const { dom } = view.serializeForClipboard(new Slice(Fragment.from(node), 0, 0))
   const html = dom.innerHTML
-  const text = `![${alt}](${src})`
 
   const state = useAppStore.getState()
   const projectPath = state.projects.find((p) => p.name === state.activeProject)?.path ?? null
   const frame = cut ? null : imageFrameAt(view, pos)
-  void copyImageToClipboard({ src, alt, projectPath, html, text })
+  void copyImageToClipboard({ src, alt, projectPath, html })
     .then(() => flashCopiedImage(frame))
     .catch((err: unknown) => {
       // Nothing else is on the clipboard, so make the failure visible.
@@ -880,9 +872,7 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
         return true
       },
       handlePaste: (view, event) => {
-        const files = Array.from(event.clipboardData?.files ?? []).filter((f) =>
-          isImageFile(f.name)
-        )
+        const files = clipboardImageFiles(event.clipboardData)
         if (!files.length) return false
         event.preventDefault()
         void importImagesToGallery(files).then((images) => {
