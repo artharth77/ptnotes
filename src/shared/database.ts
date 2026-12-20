@@ -243,6 +243,15 @@ function isScalarParam(value: unknown): value is string | number {
   return typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value))
 }
 
+/** Parse user-typed boolean filter text such as "yes", "no", "true", "1" or "0". */
+export function parseBooleanFilterInput(raw: string): 0 | 1 | null {
+  const value = raw.trim().toLowerCase()
+  if (!value) return null
+  if (value === '1' || 'yes'.startsWith(value) || 'true'.startsWith(value)) return 1
+  if (value === '0' || 'no'.startsWith(value) || 'false'.startsWith(value)) return 0
+  return null
+}
+
 export function findDatabaseObject(
   schema: DatabaseSchema,
   name: string
@@ -264,13 +273,26 @@ function buildWhere(
   object: DatabaseObject,
   request: DatabaseQueryRequest
 ): { clause: string; params: DatabaseSqlParam[] } {
-  const columnNames = new Set(object.columns.map((c) => c.name))
+  const columnsByName = new Map(object.columns.map((c) => [c.name, c]))
   const conditions: string[] = []
   const params: DatabaseSqlParam[] = []
 
   for (const filter of request.filters ?? []) {
-    if (!filter || !columnNames.has(filter.column)) continue
+    const column = columnsByName.get(filter?.column)
+    if (!filter || !column) continue
     const col = quoteIdent(filter.column)
+    if (
+      column.logicalType === 'boolean' &&
+      (filter.op === 'contains' || filter.op === 'notContains' || filter.op === 'startsWith') &&
+      isScalarParam(filter.value)
+    ) {
+      const parsed = parseBooleanFilterInput(String(filter.value))
+      if (parsed !== null) {
+        const expr = `${col} = ${parsed}`
+        conditions.push(filter.op === 'notContains' ? `NOT (${expr})` : expr)
+        continue
+      }
+    }
     switch (filter.op) {
       case 'isNull':
         conditions.push(`${col} IS NULL`)
@@ -337,11 +359,25 @@ function buildWhere(
   const search = request.search?.trim()
   if (search) {
     const searchable = object.columns.filter((c) => c.logicalType !== 'blob')
+    const boolSearch = parseBooleanFilterInput(search)
+    const ors: string[] = []
+    const orParams: DatabaseSqlParam[] = []
     if (searchable.length > 0) {
       const pattern = `%${escapeLike(search)}%`
-      const ors = searchable.map((c) => `CAST(${quoteIdent(c.name)} AS TEXT) LIKE ? ESCAPE '\\'`)
+      for (const c of searchable) {
+        ors.push(`CAST(${quoteIdent(c.name)} AS TEXT) LIKE ? ESCAPE '\\'`)
+        orParams.push(pattern)
+      }
+    }
+    if (boolSearch !== null) {
+      for (const c of object.columns.filter((col) => col.logicalType === 'boolean')) {
+        ors.push(`${quoteIdent(c.name)} = ?`)
+        orParams.push(boolSearch)
+      }
+    }
+    if (ors.length > 0) {
       conditions.push(`(${ors.join(' OR ')})`)
-      for (let i = 0; i < searchable.length; i++) params.push(pattern)
+      params.push(...orParams)
     }
   }
 
@@ -396,6 +432,30 @@ export function buildDataQuery(
   }
 }
 
+function normalizeDefaultValue(raw: string, type: DatabaseColumnType, columnName: string): string {
+  const def = raw.trim()
+  if (/[;\n\r]/.test(def)) throw new Error(`Invalid default value for "${columnName}".`)
+  const upper = def.toUpperCase()
+  if (type === 'boolean') {
+    if (upper === 'YES' || upper === 'TRUE') return '1'
+    if (upper === 'NO' || upper === 'FALSE') return '0'
+    return def
+  }
+  if (type === 'text' || type === 'longtext' || type === 'date' || type === 'datetime') {
+    if (
+      upper === 'NULL' ||
+      upper.startsWith('CURRENT_') ||
+      /^'.*'$/.test(def) ||
+      /^\(.*\)$/.test(def) ||
+      /^\w+\s*\(.*\)$/.test(def)
+    ) {
+      return def
+    }
+    return `'${def.replace(/'/g, "''")}'`
+  }
+  return def
+}
+
 export function buildCreateTableSql(input: DatabaseCreateTableInput): string {
   const tableName = validateDatabaseIdentifier(input.name, 'Table name')
   const defs = input.columns ?? []
@@ -441,8 +501,7 @@ export function buildCreateTableSql(input: DatabaseCreateTableInput): string {
     if (col.type === 'boolean') pieces.push(`CHECK (${quoteIdent(col.name)} IN (0, 1))`)
     const def = col.defaultValue?.trim()
     if (def) {
-      if (/[;\n\r]/.test(def)) throw new Error(`Invalid default value for "${col.name}".`)
-      pieces.push(`DEFAULT ${def}`)
+      pieces.push(`DEFAULT ${normalizeDefaultValue(def, col.type, col.name)}`)
     }
     parts.push(pieces.join(' '))
   }
@@ -463,6 +522,13 @@ export function buildInsertRowSql(
   for (const [name, value] of Object.entries(values ?? {})) {
     const col = byName.get(name)
     if (!col) continue
+    if (col.logicalType === 'integer' && value !== null && value !== undefined) {
+      const isWholeNumber =
+        typeof value === 'number'
+          ? Number.isInteger(value)
+          : typeof value === 'string' && /^[+-]?\d+$/.test(value.trim())
+      if (!isWholeNumber) throw new Error(`"${name}" must be a whole number.`)
+    }
     names.push(name)
     if (value === null || value === undefined) params.push(null)
     else if (typeof value === 'boolean') params.push(value ? 1 : 0)

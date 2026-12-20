@@ -11,6 +11,7 @@ import {
   findDatabaseObject,
   friendlyDatabaseError,
   logicalTypeFromDeclared,
+  parseBooleanFilterInput,
   quoteIdent,
   validateDatabaseId,
   validateDatabaseIdentifier
@@ -92,6 +93,21 @@ assert.throws(() =>
   })
 )
 
+// Text defaults are quoted automatically; SQL keywords/functions/expressions pass through.
+const defaultSql = buildCreateTableSql({
+  name: 'defaults',
+  columns: [
+    { name: 'status', type: 'text', defaultValue: "N/A's" },
+    { name: 'created', type: 'datetime', defaultValue: 'CURRENT_TIMESTAMP' },
+    { name: 'active', type: 'boolean', defaultValue: 'yes' },
+    { name: 'n', type: 'integer', defaultValue: '0' }
+  ]
+})
+assert.match(defaultSql, /"status" TEXT DEFAULT 'N\/A''s'/)
+assert.match(defaultSql, /"created" DATETIME DEFAULT CURRENT_TIMESTAMP/)
+assert.match(defaultSql, /"active" BOOLEAN CHECK \("active" IN \(0, 1\)\) DEFAULT 1/)
+assert.match(defaultSql, /"n" INTEGER DEFAULT 0/)
+
 // ---- query builder ----
 
 const object = {
@@ -162,6 +178,41 @@ const view = { ...object, kind: 'view' as const, primaryKey: [], editable: false
 const viewQuery = buildDataQuery(view, { object: 'contacts' })
 assert.ok(!viewQuery.sql.includes('ORDER BY'))
 
+// Boolean columns accept yes/no text filters and search.
+assert.equal(parseBooleanFilterInput('yes'), 1)
+assert.equal(parseBooleanFilterInput('NO'), 0)
+assert.equal(parseBooleanFilterInput('true'), 1)
+assert.equal(parseBooleanFilterInput('0'), 0)
+assert.equal(parseBooleanFilterInput('maybe'), null)
+
+const booleanObject = {
+  ...object,
+  columns: [
+    ...object.columns,
+    {
+      name: 'active',
+      type: 'BOOLEAN',
+      logicalType: 'boolean' as const,
+      notNull: false,
+      defaultValue: null,
+      primaryKey: false,
+      primaryKeyOrder: 0
+    }
+  ]
+}
+const boolFiltered = buildDataQuery(booleanObject, {
+  object: 'contacts',
+  filters: [{ column: 'active', op: 'contains', value: 'Yes' }]
+})
+assert.ok(boolFiltered.countSql.includes('"active" = 1'))
+assert.ok(!boolFiltered.countSql.includes('LIKE'))
+const boolSearched = buildDataQuery(booleanObject, {
+  object: 'contacts',
+  search: 'no'
+})
+assert.ok(boolSearched.countSql.includes('OR "active" = ?'))
+assert.equal(boolSearched.countParams[boolSearched.countParams.length - 1], 0)
+
 // ---- insert builder ----
 
 const insert = buildInsertRowSql(object, { 'full name': 'Ada', id: 1 })
@@ -169,6 +220,11 @@ assert.equal(insert.sql, 'INSERT INTO "contacts" ("full name", "id") VALUES (?, 
 assert.deepEqual(insert.params, ['Ada', 1])
 assert.equal(buildInsertRowSql(object, {}).sql, 'INSERT INTO "contacts" DEFAULT VALUES')
 assert.throws(() => buildInsertRowSql(view, { 'full name': 'x' }), /read-only/)
+assert.throws(
+  () => buildInsertRowSql(object, { 'full name': 'Ada', id: 50.2 }),
+  /"id" must be a whole number\./
+)
+assert.equal(buildInsertRowSql(object, { 'full name': 'Ada', id: 50 }).params[1], 50)
 
 // ---- friendly errors ----
 
@@ -307,6 +363,28 @@ try {
     sort: [{ column: 'full name', direction: 'desc' }]
   })
   assert.equal(sorted.rows[0][1], 'Grace Hopper')
+
+  // Boolean filters accept words: "yes" matches active=1.
+  const activeFilter = await store.query(project, created.id, {
+    object: 'contacts',
+    filters: [{ column: 'active', op: 'contains', value: 'yes' }]
+  })
+  assert.equal(activeFilter.total, 1)
+  assert.equal(activeFilter.rows[0][1], 'Ada Lovelace')
+  const inactiveFilter = await store.query(project, created.id, {
+    object: 'contacts',
+    filters: [{ column: 'active', op: 'contains', value: 'No' }]
+  })
+  assert.equal(inactiveFilter.total, 1)
+  assert.equal(inactiveFilter.rows[0][1], 'Grace Hopper')
+  await assert.rejects(
+    () =>
+      store.insertRow(project, created.id, {
+        object: 'contacts',
+        values: { id: 50.2, 'full name': 'Fraction' }
+      }),
+    /"id" must be a whole number\./
+  )
 
   // A view (created outside the API) is listed read-only and rejects inserts.
   const dbPath = store.dbPath(project, created.id)

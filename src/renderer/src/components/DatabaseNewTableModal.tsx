@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { mdiPlus, mdiTrashCanOutline } from '@mdi/js'
 import { DATABASE_COLUMN_TYPES, type DatabaseColumnType } from '@shared/database'
 import { useDatabaseStore } from '../store/useDatabaseStore'
@@ -10,6 +10,7 @@ interface ColumnDraft {
   key: number
   name: string
   type: DatabaseColumnType
+  defaultValue: string
   primaryKey: boolean
   notNull: boolean
   unique: boolean
@@ -22,6 +23,7 @@ function makeColumn(partial: Partial<ColumnDraft> = {}): ColumnDraft {
     key: nextKey++,
     name: '',
     type: 'text',
+    defaultValue: '',
     primaryKey: false,
     notNull: false,
     unique: false,
@@ -45,13 +47,16 @@ export function NewTableModal({ onClose }: { onClose: () => void }): React.JSX.E
   ])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const pendingFocus = useRef<number | null>(null)
 
   function updateColumn(key: number, patch: Partial<ColumnDraft>): void {
     setColumns((cols) => cols.map((c) => (c.key === key ? { ...c, ...patch } : c)))
   }
 
   function addColumn(): void {
-    setColumns((cols) => [...cols, makeColumn()])
+    const col = makeColumn()
+    pendingFocus.current = col.key
+    setColumns((cols) => [...cols, col])
   }
 
   function removeColumn(key: number): void {
@@ -68,6 +73,7 @@ export function NewTableModal({ onClose }: { onClose: () => void }): React.JSX.E
     const cleaned = columns.map((c) => ({
       name: c.name.trim(),
       type: c.type,
+      defaultValue: c.defaultValue.trim() || null,
       primaryKey: c.primaryKey,
       notNull: c.notNull || c.primaryKey,
       unique: c.unique,
@@ -109,80 +115,98 @@ export function NewTableModal({ onClose }: { onClose: () => void }): React.JSX.E
         <div className="db-columns-head">
           <span>Column</span>
           <span>Type</span>
+          <span>Default</span>
           <span title="Primary key">PK</span>
           <span title="Required">Req</span>
           <span title="Unique">Uniq</span>
           <span title="Auto-increment">Auto</span>
           <span />
         </div>
-        {columns.map((col) => (
-          <div className="db-column-row" key={col.key}>
-            <input
-              className="text-field"
-              value={col.name}
-              placeholder="column name"
-              onChange={(e) => updateColumn(col.key, { name: e.target.value })}
-            />
-            <select
-              className="db-select"
-              value={col.type}
-              onChange={(e) =>
-                updateColumn(col.key, {
-                  type: e.target.value as DatabaseColumnType,
-                  autoIncrement:
-                    e.target.value === 'integer' && col.primaryKey ? col.autoIncrement : false
-                })
-              }
-            >
-              {DATABASE_COLUMN_TYPES.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.label}
-                </option>
-              ))}
-            </select>
-            <input
-              type="checkbox"
-              checked={col.primaryKey}
-              title="Primary key"
-              onChange={(e) => {
-                const primaryKey = e.target.checked
-                updateColumn(col.key, {
-                  primaryKey,
-                  autoIncrement: primaryKey ? col.autoIncrement : false,
-                  notNull: primaryKey ? true : col.notNull
-                })
-              }}
-            />
-            <input
-              type="checkbox"
-              checked={col.primaryKey || col.notNull}
-              disabled={col.primaryKey}
-              title="Required"
-              onChange={(e) => updateColumn(col.key, { notNull: e.target.checked })}
-            />
-            <input
-              type="checkbox"
-              checked={col.unique}
-              title="Unique"
-              onChange={(e) => updateColumn(col.key, { unique: e.target.checked })}
-            />
-            <input
-              type="checkbox"
-              checked={col.autoIncrement}
-              disabled={!col.primaryKey || col.type !== 'integer'}
-              title="Auto-increment (Integer primary key)"
-              onChange={(e) => updateColumn(col.key, { autoIncrement: e.target.checked })}
-            />
-            <button
-              className="icon-btn small"
-              title="Remove column"
-              disabled={columns.length <= 1}
-              onClick={() => removeColumn(col.key)}
-            >
-              <MdiIcon path={mdiTrashCanOutline} size={14} />
-            </button>
-          </div>
-        ))}
+        <div className="db-columns-list">
+          {columns.map((col) => (
+            <div className="db-column-row" key={col.key}>
+              <input
+                ref={(el) => {
+                  if (!el) return
+                  if (pendingFocus.current === col.key) {
+                    pendingFocus.current = null
+                    el.focus()
+                    el.scrollIntoView({ block: 'nearest' })
+                  }
+                }}
+                className="text-field"
+                value={col.name}
+                placeholder="column name"
+                onChange={(e) => updateColumn(col.key, { name: e.target.value })}
+              />
+              <select
+                className="db-select"
+                value={col.type}
+                onChange={(e) =>
+                  updateColumn(col.key, {
+                    type: e.target.value as DatabaseColumnType,
+                    autoIncrement:
+                      e.target.value === 'integer' && col.primaryKey ? col.autoIncrement : false
+                  })
+                }
+              >
+                {DATABASE_COLUMN_TYPES.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.label}
+                  </option>
+                ))}
+              </select>
+              <input
+                className="text-field"
+                value={col.defaultValue}
+                placeholder="(none)"
+                title="Default value (e.g. 0, 'text', CURRENT_TIMESTAMP)"
+                onChange={(e) => updateColumn(col.key, { defaultValue: e.target.value })}
+              />
+              <input
+                type="checkbox"
+                checked={col.primaryKey}
+                title="Primary key"
+                onChange={(e) => {
+                  const primaryKey = e.target.checked
+                  updateColumn(col.key, {
+                    primaryKey,
+                    autoIncrement: primaryKey ? col.autoIncrement : false,
+                    notNull: primaryKey ? true : col.notNull
+                  })
+                }}
+              />
+              <input
+                type="checkbox"
+                checked={col.primaryKey || col.notNull}
+                disabled={col.primaryKey}
+                title="Required"
+                onChange={(e) => updateColumn(col.key, { notNull: e.target.checked })}
+              />
+              <input
+                type="checkbox"
+                checked={col.unique}
+                title="Unique"
+                onChange={(e) => updateColumn(col.key, { unique: e.target.checked })}
+              />
+              <input
+                type="checkbox"
+                checked={col.autoIncrement}
+                disabled={!col.primaryKey || col.type !== 'integer'}
+                title="Auto-increment (Integer primary key)"
+                onChange={(e) => updateColumn(col.key, { autoIncrement: e.target.checked })}
+              />
+              <button
+                className="icon-btn small"
+                title="Remove column"
+                disabled={columns.length <= 1}
+                onClick={() => removeColumn(col.key)}
+              >
+                <MdiIcon path={mdiTrashCanOutline} size={14} />
+              </button>
+            </div>
+          ))}
+        </div>
         <button className="btn small db-add-column-btn" onClick={addColumn}>
           <MdiIcon path={mdiPlus} size={14} /> Add column
         </button>

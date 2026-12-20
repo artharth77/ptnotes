@@ -12476,8 +12476,21 @@ li.activity-item:hover {
 
 /* Data dialogs */
 
+.modal.db-new-table-modal,
+.modal.db-row-modal {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 32px);
+}
+
+.modal.db-new-table-modal .modal-body,
+.modal.db-row-modal .modal-body {
+  min-height: 0;
+  overflow-y: auto;
+}
+
 .modal.db-new-table-modal {
-  width: 720px;
+  width: 800px;
   max-width: calc(100vw - 40px);
 }
 
@@ -12496,17 +12509,37 @@ li.activity-item:hover {
 
 .db-columns-editor {
   margin-top: 14px;
+  flex: 0 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px;
+}
+
+.db-columns-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 42vh;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  padding-right: 4px;
 }
 
 .db-columns-head,
 .db-column-row {
   display: grid;
-  grid-template-columns: minmax(120px, 1fr) 120px 26px 30px 34px 34px 28px;
+  grid-template-columns: minmax(110px, 1fr) 108px minmax(90px, 0.8fr) 26px 30px 34px 34px 28px;
   gap: 6px;
   align-items: center;
+}
+
+.db-columns-head {
+  padding-right: 4px;
 }
 
 .db-columns-head {
@@ -12517,8 +12550,7 @@ li.activity-item:hover {
   text-align: center;
 }
 
-.db-columns-head span:first-child,
-.db-columns-head span:nth-child(2) {
+.db-columns-head span:nth-child(-n + 3) {
   text-align: left;
 }
 

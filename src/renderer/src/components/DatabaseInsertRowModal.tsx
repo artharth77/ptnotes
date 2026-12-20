@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { DatabaseInputValue, DatabaseObject } from '@shared/database'
 import { useDatabaseStore } from '../store/useDatabaseStore'
 import { friendlyError } from '../errors'
@@ -15,6 +15,14 @@ export function InsertRowModal({
   const [values, setValues] = useState<Record<string, string>>({})
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const formRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const first = formRef.current?.querySelector<HTMLElement>(
+      'input:not([disabled]), textarea:not([disabled]), select:not([disabled])'
+    )
+    first?.focus()
+  }, [])
 
   function setValue(name: string, value: string): void {
     setValues((prev) => ({ ...prev, [name]: value }))
@@ -27,13 +35,18 @@ export function InsertRowModal({
       if (raw === undefined || raw === '') continue
       if (col.logicalType === 'boolean') {
         out[col.name] = raw === 'true'
-      } else if (
-        col.logicalType === 'integer' ||
-        col.logicalType === 'real' ||
-        col.logicalType === 'numeric'
-      ) {
+      } else if (col.logicalType === 'integer') {
         const num = Number(raw)
-        out[col.name] = Number.isFinite(num) ? num : raw
+        if (!Number.isFinite(num) || !Number.isInteger(num)) {
+          throw new Error(`"${col.name}" must be a whole number.`)
+        }
+        out[col.name] = num
+      } else if (col.logicalType === 'real' || col.logicalType === 'numeric') {
+        const num = Number(raw)
+        if (!Number.isFinite(num)) {
+          throw new Error(`"${col.name}" must be a number.`)
+        }
+        out[col.name] = num
       } else {
         out[col.name] = raw
       }
@@ -56,7 +69,7 @@ export function InsertRowModal({
 
   return (
     <Modal title={`Add row to ${object.name}`} onClose={onClose} className="db-row-modal">
-      <div className="db-row-form">
+      <div className="db-row-form" ref={formRef}>
         {object.columns.map((col) => {
           const val = values[col.name] ?? ''
           const set = (v: string): void => setValue(col.name, v)
@@ -97,7 +110,11 @@ export function InsertRowModal({
                           : 'text'
                   }
                   step={
-                    col.logicalType === 'real' || col.logicalType === 'numeric' ? 'any' : undefined
+                    col.logicalType === 'integer'
+                      ? 1
+                      : col.logicalType === 'real' || col.logicalType === 'numeric'
+                        ? 'any'
+                        : undefined
                   }
                   value={val}
                   onChange={(e) => set(e.target.value)}

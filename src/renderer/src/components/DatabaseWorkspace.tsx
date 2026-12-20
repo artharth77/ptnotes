@@ -169,7 +169,7 @@ function Grid({
                   <input
                     className="db-col-filter"
                     value={filters[col.name] ?? ''}
-                    placeholder="Filter"
+                    placeholder={col.logicalType === 'boolean' ? 'Yes / No' : 'Filter'}
                     aria-label={`Filter ${col.name}`}
                     onChange={(e) => setFilter(col.name, e.target.value)}
                   />
