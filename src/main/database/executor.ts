@@ -117,6 +117,19 @@ function loadSchema(db: DatabaseSync, dbId: string): DatabaseSchema {
     const info = db
       .prepare(`PRAGMA table_info(${quoteIdent(row.name)})`)
       .all() as unknown as TableInfoRow[]
+    const primaryKey = info
+      .filter((c) => c.pk > 0)
+      .sort((a, b) => a.pk - b.pk)
+      .map((c) => c.name)
+    const kind = row.type === 'view' ? 'view' : 'table'
+    const withoutRowid = kind === 'table' && /WITHOUT\s+ROWID/i.test(row.sql ?? '')
+    const rowidAliasPk =
+      kind === 'table' &&
+      !withoutRowid &&
+      primaryKey.length === 1 &&
+      info.some(
+        (c) => c.name === primaryKey[0] && (c.type ?? '').trim().toUpperCase() === 'INTEGER'
+      )
     const columns: DatabaseColumn[] = info.map((c) => ({
       name: c.name,
       type: c.type ?? '',
@@ -124,14 +137,9 @@ function loadSchema(db: DatabaseSync, dbId: string): DatabaseSchema {
       notNull: !!c.notnull,
       defaultValue: c.dflt_value ?? null,
       primaryKey: c.pk > 0,
-      primaryKeyOrder: c.pk > 0 ? c.pk : 0
+      primaryKeyOrder: c.pk > 0 ? c.pk : 0,
+      autoIncrement: rowidAliasPk && c.name === primaryKey[0]
     }))
-    const primaryKey = info
-      .filter((c) => c.pk > 0)
-      .sort((a, b) => a.pk - b.pk)
-      .map((c) => c.name)
-    const kind = row.type === 'view' ? 'view' : 'table'
-    const withoutRowid = kind === 'table' && /WITHOUT\s+ROWID/i.test(row.sql ?? '')
     const rowid = kind === 'table' && !withoutRowid ? rowidCandidate(columns) : null
 
     const obj: DatabaseObject = {

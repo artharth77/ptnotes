@@ -16,13 +16,24 @@ export function InsertRowModal({
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const formRef = useRef<HTMLDivElement>(null)
+  const firstFocusIndex = object.columns.findIndex(
+    (col) => col.logicalType !== 'blob' && !col.autoIncrement
+  )
 
   useEffect(() => {
-    const first = formRef.current?.querySelector<HTMLElement>(
-      'input:not([disabled]), textarea:not([disabled]), select:not([disabled])'
-    )
-    first?.focus()
-  }, [])
+    const root = formRef.current
+    if (!root) return
+    const selector = 'input:not([disabled]), textarea:not([disabled]), select:not([disabled])'
+    const scope = `[data-field-index="${firstFocusIndex}"]`
+    const preferred =
+      firstFocusIndex >= 0
+        ? root.querySelector<HTMLElement>(
+            `${scope} input:not([disabled]), ${scope} textarea:not([disabled]), ${scope} select:not([disabled])`
+          )
+        : null
+    const fallback = root.querySelector<HTMLElement>(selector)
+    ;(preferred ?? fallback)?.focus()
+  }, [firstFocusIndex])
 
   function setValue(name: string, value: string): void {
     setValues((prev) => ({ ...prev, [name]: value }))
@@ -70,13 +81,12 @@ export function InsertRowModal({
   return (
     <Modal title={`Add row to ${object.name}`} onClose={onClose} className="db-row-modal">
       <div className="db-row-form" ref={formRef}>
-        {object.columns.map((col) => {
+        {object.columns.map((col, index) => {
           const val = values[col.name] ?? ''
           const set = (v: string): void => setValue(col.name, v)
-          const auto =
-            col.primaryKey && object.primaryKey.length === 1 && col.logicalType === 'integer'
+          const auto = col.autoIncrement
           return (
-            <label className="db-row-field" key={col.name}>
+            <label className="db-row-field" key={col.name} data-field-index={index}>
               <span className="db-row-field-label">
                 {col.name}
                 {col.notNull && !auto ? <span className="db-required"> *</span> : null}

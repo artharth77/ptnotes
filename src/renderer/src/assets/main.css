@@ -175,6 +175,7 @@
     --vtab-notes: #39c6d6;
     --vtab-kanban: #d2a8ff;
     --vtab-planner: #4cc38a;
+    --vtab-database: #f783ac;
     --vtab-files: #e6b33f;
   }
 }
@@ -882,6 +883,7 @@ html[data-vtab-style='labels'] .vtabs {
   --vtab-notes: #0e8d93;
   --vtab-kanban: #8250df;
   --vtab-planner: #30a46c;
+  --vtab-database: #c2255c;
   --vtab-files: #d9a024;
 }
 
@@ -889,6 +891,7 @@ html[data-vtab-style='labels'] .vtabs {
   --vtab-notes: #39c6d6;
   --vtab-kanban: #d2a8ff;
   --vtab-planner: #4cc38a;
+  --vtab-database: #f783ac;
   --vtab-files: #e6b33f;
 }
 
@@ -900,6 +903,9 @@ html[data-vtab-icon-color='color'] .vtabs-btn.vtab-kanban svg {
 }
 html[data-vtab-icon-color='color'] .vtabs-btn.vtab-planner svg {
   color: var(--vtab-planner);
+}
+html[data-vtab-icon-color='color'] .vtabs-btn.vtab-database svg {
+  color: var(--vtab-database);
 }
 html[data-vtab-icon-color='color'] .vtabs-btn.vtab-files svg {
   color: var(--vtab-files);
@@ -914,6 +920,9 @@ html[data-vtab-icon-color='color'] .vtabs-btn.active.vtab-kanban .vtabs-label {
 }
 html[data-vtab-icon-color='color'] .vtabs-btn.active.vtab-planner .vtabs-label {
   color: var(--vtab-planner);
+}
+html[data-vtab-icon-color='color'] .vtabs-btn.active.vtab-database .vtabs-label {
+  color: var(--vtab-database);
 }
 html[data-vtab-icon-color='color'] .vtabs-btn.active.vtab-files .vtabs-label {
   color: var(--vtab-files);

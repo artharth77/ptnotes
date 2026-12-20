@@ -58,6 +58,18 @@ assert.match(createSql, /"full name" TEXT NOT NULL UNIQUE/)
 assert.match(createSql, /CHECK \("active" IN \(0, 1\)\)/)
 assert.match(createSql, /DEFAULT 1/)
 
+// Unchecking auto-increment keeps an Integer PK manual: INT, not rowid alias.
+const manualPkSql = buildCreateTableSql({
+  name: 'manual',
+  columns: [
+    { name: 'id', type: 'integer', primaryKey: true, notNull: true },
+    { name: 'label', type: 'text' }
+  ]
+})
+assert.match(manualPkSql, /"id" INT NOT NULL/)
+assert.match(manualPkSql, /PRIMARY KEY \("id"\)/)
+assert.ok(!manualPkSql.includes('AUTOINCREMENT'))
+
 // Composite primary key uses a table constraint.
 const compositeSql = buildCreateTableSql({
   name: 'pairs',
@@ -286,8 +298,41 @@ try {
   assert.ok(table)
   assert.equal(table.primaryKey[0], 'id')
   assert.equal(table.editable, true)
+  assert.equal(table.columns[0].autoIncrement, true)
   assert.equal(table.columns[1].logicalType, 'text')
   assert.equal(table.columns[3].logicalType, 'boolean')
+
+  // A manual Integer PK (auto unchecked) must require an explicit value.
+  const manualSchema = await store.createTable(project, created.id, {
+    name: 'manual_ids',
+    columns: [
+      { name: 'id', type: 'integer', primaryKey: true, notNull: true },
+      { name: 'label', type: 'text' }
+    ]
+  })
+  const manualTable = findDatabaseObject(manualSchema, 'manual_ids')
+  assert.ok(manualTable)
+  assert.equal(manualTable.columns[0].autoIncrement, false)
+  assert.equal(manualTable.columns[0].logicalType, 'integer')
+  await assert.rejects(
+    () =>
+      store.insertRow(project, created.id, {
+        object: 'manual_ids',
+        values: { label: 'Missing id' }
+      }),
+    /"id" is required\./
+  )
+  assert.equal(
+    await store.insertRow(project, created.id, {
+      object: 'manual_ids',
+      values: { id: 7, label: 'Explicit id' }
+    }),
+    1
+  )
+  const manualRows = await store.query(project, created.id, { object: 'manual_ids' })
+  assert.equal(manualRows.total, 1)
+  assert.equal(manualRows.rows[0][0], 7)
+  assert.equal(manualRows.rows[0][1], 'Explicit id')
   await assert.rejects(
     () =>
       store.createTable(project, created.id, {
@@ -421,7 +466,7 @@ try {
     renamed.map((d) => d.id),
     ['clients']
   )
-  assert.equal(renamed[0].tableCount, 1)
+  assert.equal(renamed[0].tableCount, 2)
   await assert.rejects(() => store.schema(project, created.id), /not found/)
   const empty = await store.deleteDatabase(project, 'clients')
   assert.deepEqual(empty, [])

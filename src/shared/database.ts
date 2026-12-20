@@ -34,6 +34,8 @@ export interface DatabaseColumn {
   primaryKey: boolean
   /** 1-based position inside a composite primary key (0 when not part of it). */
   primaryKeyOrder: number
+  /** True when the value is generated automatically (INTEGER PRIMARY KEY rowid alias). */
+  autoIncrement: boolean
 }
 
 export interface DatabaseObject {
@@ -485,12 +487,17 @@ export function buildCreateTableSql(input: DatabaseCreateTableInput): string {
       throw new Error('Auto-increment requires that column to be the only primary key.')
     }
   }
-  // A single INTEGER column marked as PK (with or without AUTOINCREMENT) becomes a rowid alias.
-  const rowidAliasPk = pkColumns.length === 1 && pkColumns[0].type === 'integer'
+  // Only an auto-increment Integer PK uses INTEGER PRIMARY KEY (rowid alias).
+  // A manual Integer PK uses INT so SQLite does not auto-generate its value.
+  const singlePk = pkColumns.length === 1 ? pkColumns[0] : null
+  const rowidAliasPk = singlePk !== null && singlePk.type === 'integer' && !!singlePk.autoIncrement
 
   const parts: string[] = []
   for (const col of columns) {
-    const decl = sqlTypeFor(col.type)
+    const decl =
+      singlePk === col && col.type === 'integer' && !col.autoIncrement
+        ? 'INT'
+        : sqlTypeFor(col.type)
     const pieces = [`${quoteIdent(col.name)} ${decl}`]
     if (rowidAliasPk && col.primaryKey) {
       pieces.push('PRIMARY KEY')
