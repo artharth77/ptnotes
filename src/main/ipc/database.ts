@@ -1,9 +1,12 @@
 import { rpc, type InvokeCtx } from '../rpc/registry'
 import type { DatabaseStore } from '../database/store'
 import type {
+  DatabaseAlterTableInput,
   DatabaseCreateTableInput,
+  DatabaseDeleteRowInput,
   DatabaseInsertRowInput,
-  DatabaseQueryRequest
+  DatabaseQueryRequest,
+  DatabaseUpdateRowInput
 } from '@shared/database'
 
 export function registerDatabaseIpc(store: DatabaseStore): void {
@@ -35,8 +38,28 @@ export function registerDatabaseIpc(store: DatabaseStore): void {
       store.createTable(project, id, input)
   )
   rpc.handle(
+    'database:alterTable',
+    async (_e: InvokeCtx, project: string, id: string, input: DatabaseAlterTableInput) =>
+      store.alterTable(project, id, input)
+  )
+  rpc.handle(
+    'database:deleteTable',
+    async (_e: InvokeCtx, project: string, id: string, name: string) =>
+      store.deleteTable(project, id, name)
+  )
+  rpc.handle(
     'database:insertRow',
     async (_e: InvokeCtx, project: string, id: string, input: DatabaseInsertRowInput) =>
       store.insertRow(project, id, input)
+  )
+  rpc.handle(
+    'database:updateRow',
+    async (_e: InvokeCtx, project: string, id: string, input: DatabaseUpdateRowInput) =>
+      store.updateRow(project, id, input)
+  )
+  rpc.handle(
+    'database:deleteRow',
+    async (_e: InvokeCtx, project: string, id: string, input: DatabaseDeleteRowInput) =>
+      store.deleteRow(project, id, input)
   )
 }

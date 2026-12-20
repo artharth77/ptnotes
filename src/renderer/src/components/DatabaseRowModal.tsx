@@ -1,18 +1,86 @@
 import { useEffect, useRef, useState } from 'react'
-import type { DatabaseInputValue, DatabaseObject } from '@shared/database'
+import {
+  defaultValueForEditor,
+  parseBooleanDefaultValue,
+  type DatabaseCell,
+  type DatabaseColumn,
+  type DatabaseInputValue,
+  type DatabaseObject,
+  type DatabaseSqlParam
+} from '@shared/database'
 import { useDatabaseStore } from '../store/useDatabaseStore'
 import { friendlyError } from '../errors'
 import { Modal } from './Modal'
 
-export function InsertRowModal({
+export interface RowEditTarget {
+  cells: DatabaseCell[]
+  rowKey: DatabaseSqlParam[]
+}
+
+function cellToInput(cell: DatabaseCell | undefined, column: DatabaseColumn): string {
+  if (cell === null || cell === undefined) return ''
+  if (typeof cell === 'object') return ''
+  if (column.logicalType === 'boolean') {
+    if (cell === 1 || cell === '1') return 'true'
+    if (cell === 0 || cell === '0') return 'false'
+  }
+  return String(cell)
+}
+
+function initialInputs(object: DatabaseObject, edit?: RowEditTarget): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (edit) {
+    object.columns.forEach((col, index) => {
+      out[col.name] = cellToInput(edit.cells[index], col)
+    })
+    return out
+  }
+  for (const col of object.columns) {
+    if (col.logicalType !== 'boolean') continue
+    const parsed = parseBooleanDefaultValue(col.defaultValue)
+    if (parsed !== null) out[col.name] = parsed === 1 ? 'true' : 'false'
+  }
+  return out
+}
+
+function normalizeField(
+  col: DatabaseColumn,
+  raw: string,
+  blankAsNull: boolean
+): { include: boolean; value?: DatabaseInputValue } {
+  if (raw === '') return blankAsNull ? { include: true, value: null } : { include: false }
+  if (col.logicalType === 'boolean') {
+    return { include: true, value: raw === 'true' }
+  }
+  if (col.logicalType === 'integer') {
+    const num = Number(raw)
+    if (!Number.isFinite(num) || !Number.isInteger(num)) {
+      throw new Error(`"${col.name}" must be a whole number.`)
+    }
+    return { include: true, value: num }
+  }
+  if (col.logicalType === 'real' || col.logicalType === 'numeric') {
+    const num = Number(raw)
+    if (!Number.isFinite(num)) throw new Error(`"${col.name}" must be a number.`)
+    return { include: true, value: num }
+  }
+  return { include: true, value: raw }
+}
+
+export function RowModal({
   object,
+  edit,
   onClose
 }: {
   object: DatabaseObject
+  edit?: RowEditTarget
   onClose: () => void
 }): React.JSX.Element {
   const addRow = useDatabaseStore((s) => s.addRow)
-  const [values, setValues] = useState<Record<string, string>>({})
+  const updateRow = useDatabaseStore((s) => s.updateRow)
+  const isEditing = !!edit
+  const [initial] = useState<Record<string, string>>(() => initialInputs(object, edit))
+  const [values, setValues] = useState<Record<string, string>>(initial)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const formRef = useRef<HTMLDivElement>(null)
@@ -39,28 +107,24 @@ export function InsertRowModal({
     setValues((prev) => ({ ...prev, [name]: value }))
   }
 
-  function collect(): Record<string, DatabaseInputValue> {
+  function collectInsert(): Record<string, DatabaseInputValue> {
     const out: Record<string, DatabaseInputValue> = {}
     for (const col of object.columns) {
-      const raw = values[col.name]
-      if (raw === undefined || raw === '') continue
-      if (col.logicalType === 'boolean') {
-        out[col.name] = raw === 'true'
-      } else if (col.logicalType === 'integer') {
-        const num = Number(raw)
-        if (!Number.isFinite(num) || !Number.isInteger(num)) {
-          throw new Error(`"${col.name}" must be a whole number.`)
-        }
-        out[col.name] = num
-      } else if (col.logicalType === 'real' || col.logicalType === 'numeric') {
-        const num = Number(raw)
-        if (!Number.isFinite(num)) {
-          throw new Error(`"${col.name}" must be a number.`)
-        }
-        out[col.name] = num
-      } else {
-        out[col.name] = raw
-      }
+      const raw = values[col.name] ?? ''
+      const field = normalizeField(col, raw, false)
+      if (field.include) out[col.name] = field.value!
+    }
+    return out
+  }
+
+  function collectUpdate(): Record<string, DatabaseInputValue> {
+    const out: Record<string, DatabaseInputValue> = {}
+    for (const col of object.columns) {
+      if (col.logicalType === 'blob' || col.autoIncrement) continue
+      const raw = values[col.name] ?? ''
+      if (raw === (initial[col.name] ?? '')) continue
+      const field = normalizeField(col, raw, true)
+      if (field.include) out[col.name] = field.value!
     }
     return out
   }
@@ -70,7 +134,12 @@ export function InsertRowModal({
     setBusy(true)
     setError('')
     try {
-      await addRow(collect())
+      if (edit) {
+        const changes = collectUpdate()
+        if (Object.keys(changes).length > 0) await updateRow(edit.rowKey, changes)
+      } else {
+        await addRow(collectInsert())
+      }
       onClose()
     } catch (e) {
       setError(friendlyError(e))
@@ -79,14 +148,28 @@ export function InsertRowModal({
   }
 
   return (
-    <Modal title={`Add row to ${object.name}`} onClose={onClose} className="db-row-modal">
+    <Modal
+      title={isEditing ? `Edit row in ${object.name}` : `Add row to ${object.name}`}
+      onClose={onClose}
+      className="db-row-modal"
+    >
       <div className="db-row-form" ref={formRef}>
         {object.columns.map((col, index) => {
           const val = values[col.name] ?? ''
           const set = (v: string): void => setValue(col.name, v)
           const auto = col.autoIncrement
+          const disabled = col.logicalType === 'blob' || (isEditing && auto)
           return (
-            <label className="db-row-field" key={col.name} data-field-index={index}>
+            <label
+              className="db-row-field"
+              key={col.name}
+              data-field-index={index}
+              onClick={(e) => {
+                if (!disabled) return
+                const control = e.currentTarget.querySelector<HTMLElement>('input, textarea')
+                control?.focus()
+              }}
+            >
               <span className="db-row-field-label">
                 {col.name}
                 {col.notNull && !auto ? <span className="db-required"> *</span> : null}
@@ -103,7 +186,7 @@ export function InsertRowModal({
                   className="text-field db-textarea"
                   value={val}
                   onChange={(e) => set(e.target.value)}
-                  placeholder={col.defaultValue ?? ''}
+                  placeholder={defaultValueForEditor(col.logicalType, col.defaultValue)}
                 />
               ) : (
                 <input
@@ -131,11 +214,11 @@ export function InsertRowModal({
                   placeholder={
                     auto
                       ? 'auto'
-                      : col.type === 'blob'
+                      : col.logicalType === 'blob'
                         ? 'binary not supported yet'
-                        : (col.defaultValue ?? '')
+                        : defaultValueForEditor(col.logicalType, col.defaultValue)
                   }
-                  disabled={col.logicalType === 'blob'}
+                  disabled={disabled}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') void submit()
                   }}
@@ -145,14 +228,18 @@ export function InsertRowModal({
           )
         })}
       </div>
-      <p className="db-hint">Leave a field empty to use NULL or the column default.</p>
+      <p className="db-hint">
+        {isEditing
+          ? 'Edit the fields you want to change. Saving a blank field sets it to NULL.'
+          : 'Leave a field empty to use NULL or the column default.'}
+      </p>
       {error && <p className="form-error">{error}</p>}
       <div className="modal-actions">
         <button className="btn" onClick={onClose}>
           Cancel
         </button>
         <button className="btn primary" onClick={() => void submit()} disabled={busy}>
-          Add row
+          {isEditing ? 'Save changes' : 'Add row'}
         </button>
       </div>
     </Modal>

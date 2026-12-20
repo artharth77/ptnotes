@@ -6,16 +6,25 @@ import {
   mdiChevronRight,
   mdiDatabase,
   mdiMagnify,
+  mdiPencilOutline,
   mdiPlus,
   mdiRefresh,
   mdiTable,
-  mdiTableEye
+  mdiTableEye,
+  mdiTrashCanOutline
 } from '@mdi/js'
-import type { DatabaseCell, DatabaseColumn, DatabaseObject } from '@shared/database'
+import type {
+  DatabaseCell,
+  DatabaseColumn,
+  DatabaseObject,
+  DatabaseSqlParam
+} from '@shared/database'
 import { useDatabaseStore } from '../store/useDatabaseStore'
+import { friendlyError } from '../errors'
+import { ConfirmModal } from './Modal'
 import { MdiIcon } from './MdiIcon'
-import { InsertRowModal } from './DatabaseInsertRowModal'
-import { NewTableModal } from './DatabaseNewTableModal'
+import { EditTableModal, NewTableModal } from './DatabaseNewTableModal'
+import { RowModal, type RowEditTarget } from './DatabaseRowModal'
 
 function cellDisplay(
   cell: DatabaseCell,
@@ -34,10 +43,14 @@ function cellDisplay(
 
 function Grid({
   object,
-  onAddRow
+  onAddRow,
+  onEditRow,
+  onDeleteRow
 }: {
   object: DatabaseObject
   onAddRow: () => void
+  onEditRow: (cells: DatabaseCell[], rowKey: DatabaseSqlParam[]) => void
+  onDeleteRow: (rowKey: DatabaseSqlParam[]) => void
 }): React.JSX.Element {
   const result = useDatabaseStore((s) => s.result)
   const search = useDatabaseStore((s) => s.search)
@@ -70,7 +83,8 @@ function Grid({
   const totalPages = result ? Math.max(1, Math.ceil(result.total / result.limit)) : 1
   const hasActiveFilters =
     search.trim().length > 0 || Object.values(filters).some((v) => v.trim().length > 0)
-  const readOnly = object.kind !== 'table' || !object.editable
+  const editable = object.kind === 'table' && object.editable
+  const colSpan = object.columns.length + (editable ? 1 : 0)
 
   return (
     <>
@@ -162,6 +176,7 @@ function Grid({
                   </th>
                 )
               })}
+              {editable && <th className="db-row-actions-col" aria-label="Row actions" />}
             </tr>
             <tr className="db-filter-row">
               {object.columns.map((col) => (
@@ -175,28 +190,29 @@ function Grid({
                   />
                 </th>
               ))}
+              {editable && <th className="db-row-actions-col" />}
             </tr>
           </thead>
           <tbody>
             {loadingQuery && !result && (
               <tr>
-                <td className="db-grid-message" colSpan={object.columns.length}>
+                <td className="db-grid-message" colSpan={colSpan}>
                   Loading rows…
                 </td>
               </tr>
             )}
             {!loadingQuery && queryError && !result && (
               <tr>
-                <td className="db-grid-message db-grid-error" colSpan={object.columns.length}>
+                <td className="db-grid-message db-grid-error" colSpan={colSpan}>
                   {queryError}
                 </td>
               </tr>
             )}
             {result && result.rows.length === 0 && (
               <tr>
-                <td className="db-grid-message" colSpan={object.columns.length}>
+                <td className="db-grid-message" colSpan={colSpan}>
                   {hasActiveFilters ? 'No matching rows.' : 'No rows yet.'}
-                  {!readOnly && !hasActiveFilters && (
+                  {editable && !hasActiveFilters && (
                     <button className="btn small db-empty-add" onClick={onAddRow}>
                       <MdiIcon path={mdiPlus} size={13} /> Add row
                     </button>
@@ -205,19 +221,49 @@ function Grid({
               </tr>
             )}
             {result &&
-              result.rows.map((row, rowIndex) => (
-                <tr key={`${result.offset}-${rowIndex}`}>
-                  {object.columns.map((col, colIndex) => {
-                    const cell = row[colIndex] ?? null
-                    const { text, className } = cellDisplay(cell, col)
-                    return (
-                      <td key={col.name} className={className} title={text}>
-                        {text}
+              result.rows.map((row, rowIndex) => {
+                const rowKey = result.rowKeys[rowIndex] ?? []
+                return (
+                  <tr key={`${result.offset}-${rowIndex}`}>
+                    {object.columns.map((col, colIndex) => {
+                      const cell = row[colIndex] ?? null
+                      const { text, className } = cellDisplay(cell, col)
+                      return (
+                        <td
+                          key={col.name}
+                          className={className}
+                          title={text}
+                          onDoubleClick={
+                            editable && rowKey.length > 0 ? () => onEditRow(row, rowKey) : undefined
+                          }
+                        >
+                          {text}
+                        </td>
+                      )
+                    })}
+                    {editable && (
+                      <td className="db-row-actions">
+                        <button
+                          className="icon-btn small"
+                          title="Edit row"
+                          disabled={rowKey.length === 0}
+                          onClick={() => onEditRow(row, rowKey)}
+                        >
+                          <MdiIcon path={mdiPencilOutline} size={14} />
+                        </button>
+                        <button
+                          className="icon-btn small danger"
+                          title="Delete row"
+                          disabled={rowKey.length === 0}
+                          onClick={() => onDeleteRow(rowKey)}
+                        >
+                          <MdiIcon path={mdiTrashCanOutline} size={14} />
+                        </button>
                       </td>
-                    )
-                  })}
-                </tr>
-              ))}
+                    )}
+                  </tr>
+                )
+              })}
           </tbody>
         </table>
         {loadingQuery && result && <div className="db-grid-loading-overlay">Loading…</div>}
@@ -236,9 +282,17 @@ export function DatabaseWorkspace(): React.JSX.Element {
   const error = useDatabaseStore((s) => s.error)
   const refreshSchema = useDatabaseStore((s) => s.refreshSchema)
   const refreshQuery = useDatabaseStore((s) => s.refreshQuery)
+  const deleteTable = useDatabaseStore((s) => s.deleteTable)
+  const deleteRow = useDatabaseStore((s) => s.deleteRow)
 
   const [addRowOpen, setAddRowOpen] = useState(false)
+  const [editTarget, setEditTarget] = useState<RowEditTarget | null>(null)
+  const [deleteRowKey, setDeleteRowKey] = useState<DatabaseSqlParam[] | null>(null)
   const [newTableOpen, setNewTableOpen] = useState(false)
+  const [editTableOpen, setEditTableOpen] = useState(false)
+  const [deleteTableOpen, setDeleteTableOpen] = useState(false)
+  const [actionError, setActionError] = useState('')
+  const [busy, setBusy] = useState(false)
 
   const dbMeta = databases.find((d) => d.id === activeDbId) ?? null
   const object = schema
@@ -306,6 +360,36 @@ export function DatabaseWorkspace(): React.JSX.Element {
 
   const readOnly = object.kind !== 'table' || !object.editable
 
+  async function confirmDeleteRow(): Promise<void> {
+    if (!deleteRowKey || busy) return
+    setBusy(true)
+    setActionError('')
+    try {
+      await deleteRow(deleteRowKey)
+      setDeleteRowKey(null)
+    } catch (e) {
+      setDeleteRowKey(null)
+      setActionError(friendlyError(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function confirmDeleteTable(): Promise<void> {
+    if (!object || busy) return
+    setBusy(true)
+    setActionError('')
+    try {
+      await deleteTable(object.name)
+      setDeleteTableOpen(false)
+    } catch (e) {
+      setDeleteTableOpen(false)
+      setActionError(friendlyError(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <div className="db-workspace">
       <div className="db-header">
@@ -325,6 +409,24 @@ export function DatabaseWorkspace(): React.JSX.Element {
           <button className="btn small" onClick={() => void refreshQuery()}>
             <MdiIcon path={mdiRefresh} size={14} /> Refresh
           </button>
+          {object.kind === 'table' && (
+            <button
+              className="btn small"
+              title="Edit table structure"
+              onClick={() => setEditTableOpen(true)}
+            >
+              <MdiIcon path={mdiPencilOutline} size={14} /> Edit table
+            </button>
+          )}
+          {object.kind === 'table' && (
+            <button
+              className="btn small danger"
+              title="Delete table"
+              onClick={() => setDeleteTableOpen(true)}
+            >
+              <MdiIcon path={mdiTrashCanOutline} size={14} /> Delete table
+            </button>
+          )}
           {!readOnly && (
             <button className="btn primary small" onClick={() => setAddRowOpen(true)}>
               <MdiIcon path={mdiPlus} size={14} /> Add row
@@ -332,8 +434,44 @@ export function DatabaseWorkspace(): React.JSX.Element {
           )}
         </div>
       </div>
-      <Grid key={object.name} object={object} onAddRow={() => setAddRowOpen(true)} />
-      {addRowOpen && <InsertRowModal object={object} onClose={() => setAddRowOpen(false)} />}
+      {actionError && <div className="db-action-error">{actionError}</div>}
+      <Grid
+        key={object.name}
+        object={object}
+        onAddRow={() => setAddRowOpen(true)}
+        onEditRow={(cells, rowKey) => setEditTarget({ cells, rowKey })}
+        onDeleteRow={(rowKey) => setDeleteRowKey(rowKey)}
+      />
+      {addRowOpen && <RowModal object={object} onClose={() => setAddRowOpen(false)} />}
+      {editTarget && (
+        <RowModal
+          key={JSON.stringify(editTarget.rowKey)}
+          object={object}
+          edit={editTarget}
+          onClose={() => setEditTarget(null)}
+        />
+      )}
+      {editTableOpen && <EditTableModal object={object} onClose={() => setEditTableOpen(false)} />}
+      {deleteRowKey && (
+        <ConfirmModal
+          title="Delete Row"
+          message="Delete this row? This cannot be undone."
+          confirmLabel="Delete"
+          disabled={busy}
+          onClose={() => setDeleteRowKey(null)}
+          onConfirm={() => void confirmDeleteRow()}
+        />
+      )}
+      {deleteTableOpen && (
+        <ConfirmModal
+          title="Delete Table"
+          message={`Delete the table "${object.name}" and all of its rows? A backup is saved automatically.`}
+          confirmLabel="Delete"
+          disabled={busy}
+          onClose={() => setDeleteTableOpen(false)}
+          onConfirm={() => void confirmDeleteTable()}
+        />
+      )}
     </div>
   )
 }

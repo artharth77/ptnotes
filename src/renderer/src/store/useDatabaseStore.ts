@@ -1,11 +1,14 @@
 import { create } from 'zustand'
 import {
+  type DatabaseAlterTableInput,
   type DatabaseCreateTableInput,
+  type DatabaseInputValue,
   type DatabaseInsertRowInput,
   type DatabaseMeta,
   type DatabaseQueryResult,
   type DatabaseSchema,
-  type DatabaseSort
+  type DatabaseSort,
+  type DatabaseSqlParam
 } from '@shared/database'
 import { slugify } from '@shared/slug'
 import { friendlyError } from '../errors'
@@ -50,7 +53,11 @@ export interface DatabaseState {
   renameDatabase: (id: string, newName: string) => Promise<void>
   deleteDatabase: (id?: string) => Promise<void>
   createTable: (input: DatabaseCreateTableInput) => Promise<void>
+  alterTable: (input: DatabaseAlterTableInput) => Promise<void>
+  deleteTable: (name: string) => Promise<void>
   addRow: (values: DatabaseInsertRowInput['values']) => Promise<void>
+  updateRow: (key: DatabaseSqlParam[], values: Record<string, DatabaseInputValue>) => Promise<void>
+  deleteRow: (key: DatabaseSqlParam[]) => Promise<void>
 }
 
 function objectsOf(schema: DatabaseSchema | null): DatabaseSchema['tables'] {
@@ -336,6 +343,51 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
     if (created) await get().selectObject(created.name)
   },
 
+  async alterTable(input) {
+    const { project, activeDbId, activeObject } = get()
+    if (!project || !activeDbId) return
+    const schema = await window.ptnotes.database.alterTable(project, activeDbId, input)
+    if (get().project !== project || get().activeDbId !== activeDbId) return
+    set({ schema })
+    await get().refreshDatabases()
+    const target = objectsOf(schema).find(
+      (o) => o.name.toLowerCase() === input.name.trim().toLowerCase()
+    )
+    if (target && (activeObject === input.object || get().activeObject === input.object)) {
+      await get().selectObject(target.name)
+    } else if (activeObject && !objectsOf(schema).some((o) => o.name === activeObject)) {
+      const next = objectsOf(schema)[0]
+      if (next) await get().selectObject(next.name)
+      else set({ activeObject: null, result: null })
+    }
+  },
+
+  async deleteTable(name) {
+    const { project, activeDbId } = get()
+    if (!project || !activeDbId) return
+    const schema = await window.ptnotes.database.deleteTable(project, activeDbId, name)
+    if (get().project !== project || get().activeDbId !== activeDbId) return
+    set({ schema })
+    await get().refreshDatabases()
+    if (get().activeObject === name) {
+      const next = objectsOf(schema)[0]
+      if (next) await get().selectObject(next.name)
+      else {
+        querySeq++
+        set({
+          activeObject: null,
+          result: null,
+          search: '',
+          filters: {},
+          sort: null,
+          page: 0,
+          queryError: null,
+          loadingQuery: false
+        })
+      }
+    }
+  },
+
   async addRow(values) {
     const { project, activeDbId, activeObject } = get()
     if (!project || !activeDbId || !activeObject) return
@@ -343,6 +395,30 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
       object: activeObject,
       values
     })
+    await get().refreshQuery()
+    await get().refreshDatabases()
+  },
+
+  async updateRow(key, values) {
+    const { project, activeDbId, activeObject } = get()
+    if (!project || !activeDbId || !activeObject) return
+    await window.ptnotes.database.updateRow(project, activeDbId, {
+      object: activeObject,
+      key,
+      values
+    })
+    await get().refreshQuery()
+    await get().refreshDatabases()
+  },
+
+  async deleteRow(key) {
+    const { project, activeDbId, activeObject, page, result } = get()
+    if (!project || !activeDbId || !activeObject) return
+    await window.ptnotes.database.deleteRow(project, activeDbId, {
+      object: activeObject,
+      key
+    })
+    if (page > 0 && result && result.rows.length === 1) set({ page: page - 1 })
     await get().refreshQuery()
     await get().refreshDatabases()
   }

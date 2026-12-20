@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { promises as fs } from 'node:fs'
+import { existsSync, promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -7,12 +7,17 @@ import { DatabaseSync } from 'node:sqlite'
 import {
   buildCreateTableSql,
   buildDataQuery,
+  buildDeleteRowSql,
   buildInsertRowSql,
+  buildUpdateRowSql,
+  defaultValueForEditor,
   findDatabaseObject,
   friendlyDatabaseError,
   logicalTypeFromDeclared,
+  parseBooleanDefaultValue,
   parseBooleanFilterInput,
   quoteIdent,
+  rowKeyUsesRowid,
   validateDatabaseId,
   validateDatabaseIdentifier
 } from '../src/shared/database'
@@ -120,6 +125,43 @@ assert.match(defaultSql, /"created" DATETIME DEFAULT CURRENT_TIMESTAMP/)
 assert.match(defaultSql, /"active" BOOLEAN CHECK \("active" IN \(0, 1\)\) DEFAULT 1/)
 assert.match(defaultSql, /"n" INTEGER DEFAULT 0/)
 
+// Boolean defaults accept all common Yes/No spellings.
+for (const raw of ['1', 'yes', 'true', 'y', 't', 'YES', 'T']) {
+  assert.equal(parseBooleanDefaultValue(raw), 1)
+  const sql = buildCreateTableSql({
+    name: 'bools',
+    columns: [{ name: 'flag', type: 'boolean', defaultValue: raw }]
+  })
+  assert.match(sql, /DEFAULT 1/)
+}
+for (const raw of ['0', 'no', 'false', 'n', 'f', 'NO', 'F']) {
+  assert.equal(parseBooleanDefaultValue(raw), 0)
+  const sql = buildCreateTableSql({
+    name: 'bools',
+    columns: [{ name: 'flag', type: 'boolean', defaultValue: raw }]
+  })
+  assert.match(sql, /DEFAULT 0/)
+}
+assert.equal(parseBooleanDefaultValue("'yes'"), 1)
+assert.equal(parseBooleanDefaultValue('NULL'), null)
+assert.throws(
+  () =>
+    buildCreateTableSql({
+      name: 'bools',
+      columns: [{ name: 'flag', type: 'boolean', defaultValue: 'maybe' }]
+    }),
+  /Invalid default value for "flag"/
+)
+
+// Schema defaults are shown unquoted in edit dialogs and re-quoted on save.
+assert.equal(defaultValueForEditor('text', "'hello'"), 'hello')
+assert.equal(defaultValueForEditor('text', "'N/A''s'"), "N/A's")
+assert.equal(defaultValueForEditor('date', "'2024-01-01'"), '2024-01-01')
+assert.equal(defaultValueForEditor('datetime', 'CURRENT_TIMESTAMP'), 'CURRENT_TIMESTAMP')
+assert.equal(defaultValueForEditor('boolean', "'yes'"), '1')
+assert.equal(defaultValueForEditor('boolean', 't'), '1')
+assert.equal(defaultValueForEditor('integer', '5'), '5')
+
 // ---- query builder ----
 
 const object = {
@@ -133,7 +175,9 @@ const object = {
       notNull: false,
       defaultValue: null,
       primaryKey: true,
-      primaryKeyOrder: 1
+      primaryKeyOrder: 1,
+      autoIncrement: true,
+      unique: false
     },
     {
       name: 'full name',
@@ -142,7 +186,9 @@ const object = {
       notNull: true,
       defaultValue: null,
       primaryKey: false,
-      primaryKeyOrder: 0
+      primaryKeyOrder: 0,
+      autoIncrement: false,
+      unique: false
     }
   ],
   primaryKey: ['id'],
@@ -184,6 +230,22 @@ assert.match(ignored.sql, /ORDER BY "id" ASC/)
 const noPk = { ...object, primaryKey: [], columns: object.columns.slice(1), rowidName: 'rowid' }
 const byRowid = buildDataQuery(noPk, { object: 'contacts' })
 assert.match(byRowid.sql, /ORDER BY "rowid" ASC/)
+assert.equal(rowKeyUsesRowid(noPk), true)
+const withHiddenRowid = buildDataQuery(noPk, { object: 'contacts' }, { includeRowId: true })
+assert.equal(withHiddenRowid.hiddenRowId, true)
+assert.match(withHiddenRowid.sql, /"rowid" AS "__ptnotes_rowid"/)
+
+// Blob primary keys cannot be addressed reliably, so the hidden rowid is used.
+const blobPk = {
+  ...object,
+  primaryKey: ['id'],
+  columns: [{ ...object.columns[0], type: 'BLOB', logicalType: 'blob' as const }]
+}
+assert.equal(rowKeyUsesRowid(blobPk), true)
+assert.equal(
+  buildDataQuery(blobPk, { object: 'contacts' }, { includeRowId: true }).hiddenRowId,
+  true
+)
 
 // Views have no implicit ordering.
 const view = { ...object, kind: 'view' as const, primaryKey: [], editable: false, rowidName: null }
@@ -208,7 +270,9 @@ const booleanObject = {
       notNull: false,
       defaultValue: null,
       primaryKey: false,
-      primaryKeyOrder: 0
+      primaryKeyOrder: 0,
+      autoIncrement: false,
+      unique: false
     }
   ]
 }
@@ -237,6 +301,21 @@ assert.throws(
   /"id" must be a whole number\./
 )
 assert.equal(buildInsertRowSql(object, { 'full name': 'Ada', id: 50 }).params[1], 50)
+
+// ---- update / delete builders ----
+
+const updateSql = buildUpdateRowSql(object, [1], { 'full name': 'Ada Byron' })
+assert.equal(updateSql.sql, 'UPDATE "contacts" SET "full name" = ? WHERE "id" IS ?')
+assert.deepEqual(updateSql.params, ['Ada Byron', 1])
+assert.equal(buildDeleteRowSql(object, [1]).sql, 'DELETE FROM "contacts" WHERE "id" IS ?')
+assert.throws(() => buildUpdateRowSql(view, [1], { 'full name': 'x' }), /read-only/)
+assert.throws(() => buildUpdateRowSql(object, [1], {}), /No changes provided/)
+assert.throws(() => buildUpdateRowSql(object, [], { 'full name': 'x' }), /Invalid row key/)
+
+const rowidUpdate = buildUpdateRowSql(noPk, [42], { 'full name': 'Rowid update' })
+assert.match(rowidUpdate.sql, /WHERE "rowid" = \?/)
+assert.deepEqual(rowidUpdate.params, ['Rowid update', 42])
+assert.deepEqual(buildDeleteRowSql(noPk, [42]).params, [42])
 
 // ---- friendly errors ----
 
@@ -333,6 +412,7 @@ try {
   assert.equal(manualRows.total, 1)
   assert.equal(manualRows.rows[0][0], 7)
   assert.equal(manualRows.rows[0][1], 'Explicit id')
+  assert.deepEqual(manualRows.rowKeys, [[7]])
   await assert.rejects(
     () =>
       store.createTable(project, created.id, {
@@ -376,6 +456,7 @@ try {
   assert.equal(all.rows[0][1], 'Ada Lovelace')
   assert.equal(all.rows[0][3], 1)
   assert.equal(all.hasMore, false)
+  assert.deepEqual(all.rowKeys, [[1], [2]])
 
   const page = await store.query(project, created.id, { object: 'contacts', limit: 1 })
   assert.equal(page.rows.length, 1)
@@ -431,10 +512,234 @@ try {
     /"id" must be a whole number\./
   )
 
-  // A view (created outside the API) is listed read-only and rejects inserts.
+  // Update rows through their primary key / rowid.
+  assert.equal(
+    await store.updateRow(project, created.id, {
+      object: 'contacts',
+      key: [1],
+      values: { 'full name': 'Ada Byron' }
+    }),
+    1
+  )
+  const updated = await store.query(project, created.id, { object: 'contacts', search: 'Byron' })
+  assert.equal(updated.total, 1)
+  assert.equal(updated.rows[0][1], 'Ada Byron')
+  await assert.rejects(
+    () =>
+      store.updateRow(project, created.id, {
+        object: 'contacts',
+        key: [2],
+        values: { email: 'ada@example.com' }
+      }),
+    /"email" must be unique\./
+  )
+  await assert.rejects(
+    () =>
+      store.updateRow(project, created.id, {
+        object: 'contacts',
+        key: [2],
+        values: { 'full name': null }
+      }),
+    /"full name" is required\./
+  )
+  assert.equal(
+    await store.updateRow(project, created.id, {
+      object: 'contacts',
+      key: [999],
+      values: { 'full name': 'Nobody' }
+    }),
+    0
+  )
+
+  // Tables without a primary key use the hidden rowid for update/delete.
+  const rowidSchema = await store.createTable(project, created.id, {
+    name: 'notes_no_pk',
+    columns: [
+      { name: 'title', type: 'text' },
+      { name: 'body', type: 'longtext' }
+    ]
+  })
+  assert.ok(findDatabaseObject(rowidSchema, 'notes_no_pk'))
+  await store.insertRow(project, created.id, {
+    object: 'notes_no_pk',
+    values: { title: 'First', body: 'one' }
+  })
+  await store.insertRow(project, created.id, {
+    object: 'notes_no_pk',
+    values: { title: 'Second', body: 'two' }
+  })
+  const rowidRows = await store.query(project, created.id, { object: 'notes_no_pk' })
+  assert.equal(rowidRows.total, 2)
+  assert.equal(rowidRows.rowKeys.length, 2)
+  assert.equal(rowidRows.rowKeys[0].length, 1)
+  assert.equal(
+    await store.updateRow(project, created.id, {
+      object: 'notes_no_pk',
+      key: rowidRows.rowKeys[0],
+      values: { title: 'First (edited)' }
+    }),
+    1
+  )
+  assert.equal(
+    await store.deleteRow(project, created.id, {
+      object: 'notes_no_pk',
+      key: rowidRows.rowKeys[1]
+    }),
+    1
+  )
+  const afterRowidEdit = await store.query(project, created.id, { object: 'notes_no_pk' })
+  assert.equal(afterRowidEdit.total, 1)
+  assert.equal(afterRowidEdit.rows[0][0], 'First (edited)')
+
+  // Altering a table rebuilds it, copies data, and stores a backup first.
+  const altered = await store.alterTable(project, created.id, {
+    object: 'contacts',
+    name: 'people',
+    columns: [
+      {
+        name: 'id',
+        type: 'integer',
+        primaryKey: true,
+        notNull: true,
+        autoIncrement: true,
+        sourceName: 'id'
+      },
+      { name: 'display_name', type: 'text', notNull: true, sourceName: 'full name' },
+      { name: 'email', type: 'text', unique: true, sourceName: 'email' },
+      { name: 'active', type: 'boolean', defaultValue: '1', sourceName: 'active' },
+      { name: 'notes', type: 'text', defaultValue: 'n/a' }
+    ]
+  })
+  const people = findDatabaseObject(altered, 'people')
+  assert.ok(people)
+  assert.equal(findDatabaseObject(altered, 'contacts'), undefined)
+  assert.deepEqual(
+    people.columns.map((c) => c.name),
+    ['id', 'display_name', 'email', 'active', 'notes']
+  )
+  assert.equal(people.columns[0].autoIncrement, true)
+  assert.equal(people.columns[2].unique, true)
+  const peopleRows = await store.query(project, created.id, { object: 'people' })
+  assert.equal(peopleRows.total, 2)
+  assert.equal(peopleRows.rows[0][1], 'Ada Byron')
+  assert.equal(peopleRows.rows[0][4], 'n/a')
+  assert.equal(peopleRows.rows[1][1], 'Grace Hopper')
+
+  await assert.rejects(
+    () =>
+      store.alterTable(project, created.id, {
+        object: 'people',
+        name: 'people',
+        columns: [
+          {
+            name: 'id',
+            type: 'integer',
+            primaryKey: true,
+            notNull: true,
+            autoIncrement: true,
+            sourceName: 'id'
+          },
+          { name: 'display_name', type: 'text', notNull: true, sourceName: 'display_name' },
+          { name: 'required_new', type: 'text', notNull: true }
+        ]
+      }),
+    /required and needs a default value/
+  )
+  await assert.rejects(
+    () =>
+      store.alterTable(project, created.id, {
+        object: 'people',
+        name: 'manual_ids',
+        columns: [
+          { name: 'id', type: 'integer', primaryKey: true, notNull: true, sourceName: 'id' }
+        ]
+      }),
+    /already exists/
+  )
+
+  // Unchecking auto-increment during an edit turns the column into a manual key.
+  const autoSchema = await store.createTable(project, created.id, {
+    name: 'auto_test',
+    columns: [
+      { name: 'id', type: 'integer', primaryKey: true, autoIncrement: true },
+      { name: 'label', type: 'text' }
+    ]
+  })
+  assert.equal(findDatabaseObject(autoSchema, 'auto_test')?.columns[0].autoIncrement, true)
+  await store.insertRow(project, created.id, {
+    object: 'auto_test',
+    values: { label: 'Generated' }
+  })
+  const manualized = await store.alterTable(project, created.id, {
+    object: 'auto_test',
+    name: 'auto_test',
+    columns: [
+      { name: 'id', type: 'integer', primaryKey: true, notNull: true, sourceName: 'id' },
+      { name: 'label', type: 'text', sourceName: 'label' }
+    ]
+  })
+  const manualizedTable = findDatabaseObject(manualized, 'auto_test')
+  assert.ok(manualizedTable)
+  assert.equal(manualizedTable.columns[0].autoIncrement, false)
+  assert.equal(manualizedTable.columns[0].logicalType, 'integer')
+  const manualizedRows = await store.query(project, created.id, { object: 'auto_test' })
+  assert.equal(manualizedRows.rows[0][0], 1)
+  assert.equal(manualizedRows.rows[0][1], 'Generated')
+  await assert.rejects(
+    () =>
+      store.insertRow(project, created.id, {
+        object: 'auto_test',
+        values: { label: 'Missing id' }
+      }),
+    /"id" is required\./
+  )
+
+  // Defaults display unquoted, re-save without quoting twice, and apply on insert.
+  const defaultsSchema = await store.createTable(project, created.id, {
+    name: 'defaults_test',
+    columns: [
+      { name: 'id', type: 'integer', primaryKey: true, autoIncrement: true },
+      { name: 'note', type: 'text', defaultValue: "N/A's" },
+      { name: 'flag', type: 'boolean', defaultValue: 'y' }
+    ]
+  })
+  const defaultsTable = findDatabaseObject(defaultsSchema, 'defaults_test')
+  assert.ok(defaultsTable)
+  assert.equal(defaultValueForEditor('text', defaultsTable.columns[1].defaultValue), "N/A's")
+  assert.equal(defaultValueForEditor('boolean', defaultsTable.columns[2].defaultValue), '1')
+  await store.insertRow(project, created.id, { object: 'defaults_test', values: {} })
+  const defaultRow = await store.query(project, created.id, { object: 'defaults_test' })
+  assert.equal(defaultRow.rows[0][1], "N/A's")
+  assert.equal(defaultRow.rows[0][2], 1)
+  const resavedDefaults = await store.alterTable(project, created.id, {
+    object: 'defaults_test',
+    name: 'defaults_test',
+    columns: defaultsTable.columns.map((col) => ({
+      name: col.name,
+      type: col.logicalType,
+      defaultValue: defaultValueForEditor(col.logicalType, col.defaultValue) || null,
+      primaryKey: col.primaryKey,
+      notNull: col.notNull,
+      unique: col.unique,
+      autoIncrement: col.autoIncrement,
+      sourceName: col.name
+    }))
+  })
+  const resavedDefaultTable = findDatabaseObject(resavedDefaults, 'defaults_test')
+  assert.ok(resavedDefaultTable)
+  assert.equal(resavedDefaultTable.columns[1].defaultValue, "'N/A''s'")
+  assert.equal(resavedDefaultTable.columns[2].defaultValue, '1')
+  await store.insertRow(project, created.id, { object: 'defaults_test', values: {} })
+  const defaultRows = await store.query(project, created.id, { object: 'defaults_test' })
+  assert.equal(defaultRows.total, 2)
+  assert.equal(defaultRows.rows[1][1], "N/A's")
+  assert.equal(defaultRows.rows[1][2], 1)
+  await store.deleteTable(project, created.id, 'defaults_test')
+
+  // A view (created outside the API) is listed read-only and rejects writes.
   const dbPath = store.dbPath(project, created.id)
   const raw = new DatabaseSync(dbPath)
-  raw.exec('CREATE VIEW active_contacts AS SELECT id, "full name" FROM contacts WHERE active = 1')
+  raw.exec('CREATE VIEW active_contacts AS SELECT id, display_name FROM people WHERE active = 1')
   raw.close()
   const withView = await store.schema(project, created.id)
   const viewObj = findDatabaseObject(withView, 'active_contacts')
@@ -443,7 +748,8 @@ try {
   assert.equal(viewObj.editable, false)
   const viewRows = await store.query(project, created.id, { object: 'active_contacts' })
   assert.equal(viewRows.total, 1)
-  assert.equal(viewRows.rows[0][1], 'Ada Lovelace')
+  assert.equal(viewRows.rows[0][1], 'Ada Byron')
+  assert.deepEqual(viewRows.rowKeys, [[]])
   await assert.rejects(
     () =>
       store.insertRow(project, created.id, {
@@ -452,6 +758,28 @@ try {
       }),
     /read-only/
   )
+  await assert.rejects(
+    () =>
+      store.alterTable(project, created.id, {
+        object: 'active_contacts',
+        name: 'edited_view',
+        columns: [{ name: 'id', type: 'integer', sourceName: 'id' }]
+      }),
+    /Views cannot be edited/
+  )
+
+  // Deleting a row by primary key removes only that row.
+  assert.equal(await store.deleteRow(project, created.id, { object: 'people', key: [2] }), 1)
+  const peopleAfterDelete = await store.query(project, created.id, { object: 'people' })
+  assert.equal(peopleAfterDelete.total, 1)
+  assert.equal(peopleAfterDelete.rows[0][1], 'Ada Byron')
+
+  // Deleting a table also creates a backup before dropping it.
+  const afterDeleteTable = await store.deleteTable(project, created.id, 'auto_test')
+  assert.equal(findDatabaseObject(afterDeleteTable, 'auto_test'), undefined)
+  const backupDir = join(root, project, 'database', '.backups', created.id)
+  const backups = await fs.readdir(backupDir)
+  assert.ok(backups.filter((name) => name.endsWith('.db')).length >= 3)
 
   // No journal/WAL sidecar files remain after operations.
   const dirEntries = await fs.readdir(join(root, project, 'database'))
@@ -466,11 +794,14 @@ try {
     renamed.map((d) => d.id),
     ['clients']
   )
-  assert.equal(renamed[0].tableCount, 2)
+  assert.equal(renamed[0].tableCount, 3)
+  assert.equal(renamed[0].viewCount, 1)
+  assert.equal(existsSync(join(root, project, 'database', '.backups', 'clients')), true)
   await assert.rejects(() => store.schema(project, created.id), /not found/)
   const empty = await store.deleteDatabase(project, 'clients')
   assert.deepEqual(empty, [])
   assert.equal((await store.listDatabases(project)).length, 0)
+  assert.equal(existsSync(join(root, project, 'database', '.backups', 'clients')), false)
 
   // Invalid ids never escape the database folder.
   await assert.rejects(() => store.schema(project, '../evil'), /Invalid database id/)

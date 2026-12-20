@@ -12286,6 +12286,16 @@ li.activity-item:hover {
   flex-shrink: 0;
 }
 
+.db-action-error {
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--border);
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  flex-shrink: 0;
+}
+
 .db-toolbar {
   display: flex;
   align-items: center;
@@ -12440,6 +12450,24 @@ li.activity-item:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.db-row-actions-col {
+  width: 72px;
+  min-width: 72px;
+  max-width: 72px;
+}
+
+.db-grid td.db-row-actions {
+  padding: 3px 5px;
+  white-space: nowrap;
+  width: 72px;
+  min-width: 72px;
+  max-width: 72px;
+}
+
+.db-row-actions .icon-btn {
+  vertical-align: middle;
 }
 
 .db-null {

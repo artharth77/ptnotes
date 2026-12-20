@@ -1,6 +1,11 @@
 import { useRef, useState } from 'react'
 import { mdiPlus, mdiTrashCanOutline } from '@mdi/js'
-import { DATABASE_COLUMN_TYPES, type DatabaseColumnType } from '@shared/database'
+import {
+  DATABASE_COLUMN_TYPES,
+  defaultValueForEditor,
+  type DatabaseColumnType,
+  type DatabaseObject
+} from '@shared/database'
 import { useDatabaseStore } from '../store/useDatabaseStore'
 import { friendlyError } from '../errors'
 import { Modal } from './Modal'
@@ -15,6 +20,7 @@ interface ColumnDraft {
   notNull: boolean
   unique: boolean
   autoIncrement: boolean
+  sourceName: string | null
 }
 
 let nextKey = 1
@@ -28,23 +34,50 @@ function makeColumn(partial: Partial<ColumnDraft> = {}): ColumnDraft {
     notNull: false,
     unique: false,
     autoIncrement: false,
+    sourceName: null,
     ...partial
   }
 }
 
-export function NewTableModal({ onClose }: { onClose: () => void }): React.JSX.Element {
-  const createTable = useDatabaseStore((s) => s.createTable)
-  const [name, setName] = useState('')
-  const [columns, setColumns] = useState<ColumnDraft[]>(() => [
+function initialColumns(object?: DatabaseObject): ColumnDraft[] {
+  if (!object) {
+    return [
+      makeColumn({
+        name: 'id',
+        type: 'integer',
+        primaryKey: true,
+        notNull: true,
+        autoIncrement: true
+      }),
+      makeColumn({ name: 'name', type: 'text' })
+    ]
+  }
+  return object.columns.map((col) =>
     makeColumn({
-      name: 'id',
-      type: 'integer',
-      primaryKey: true,
-      notNull: true,
-      autoIncrement: true
-    }),
-    makeColumn({ name: 'name', type: 'text' })
-  ])
+      name: col.name,
+      type: col.logicalType,
+      defaultValue: defaultValueForEditor(col.logicalType, col.defaultValue),
+      primaryKey: col.primaryKey,
+      notNull: col.notNull,
+      unique: col.unique,
+      autoIncrement: col.autoIncrement,
+      sourceName: col.name
+    })
+  )
+}
+
+function TableEditorModal({
+  object,
+  onClose
+}: {
+  object?: DatabaseObject
+  onClose: () => void
+}): React.JSX.Element {
+  const createTable = useDatabaseStore((s) => s.createTable)
+  const alterTable = useDatabaseStore((s) => s.alterTable)
+  const isEditing = !!object
+  const [name, setName] = useState(object?.name ?? '')
+  const [columns, setColumns] = useState<ColumnDraft[]>(() => initialColumns(object))
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const pendingFocus = useRef<number | null>(null)
@@ -86,7 +119,18 @@ export function NewTableModal({ onClose }: { onClose: () => void }): React.JSX.E
     setBusy(true)
     setError('')
     try {
-      await createTable({ name: trimmed, columns: cleaned })
+      if (object) {
+        await alterTable({
+          object: object.name,
+          name: trimmed,
+          columns: columns.map((c, index) => ({
+            ...cleaned[index],
+            sourceName: c.sourceName
+          }))
+        })
+      } else {
+        await createTable({ name: trimmed, columns: cleaned })
+      }
       onClose()
     } catch (e) {
       setError(friendlyError(e))
@@ -95,7 +139,11 @@ export function NewTableModal({ onClose }: { onClose: () => void }): React.JSX.E
   }
 
   return (
-    <Modal title="New Table" onClose={onClose} className="db-new-table-modal">
+    <Modal
+      title={isEditing ? `Edit table ${object.name}` : 'New Table'}
+      onClose={onClose}
+      className="db-new-table-modal"
+    >
       <label className="db-field-label" htmlFor="db-new-table-name">
         Table name
       </label>
@@ -160,7 +208,7 @@ export function NewTableModal({ onClose }: { onClose: () => void }): React.JSX.E
                 className="text-field"
                 value={col.defaultValue}
                 placeholder="(none)"
-                title="Default value (e.g. 0, 'text', CURRENT_TIMESTAMP)"
+                title="Default value (e.g. 0, N/A, CURRENT_TIMESTAMP)"
                 onChange={(e) => updateColumn(col.key, { defaultValue: e.target.value })}
               />
               <input
@@ -185,7 +233,8 @@ export function NewTableModal({ onClose }: { onClose: () => void }): React.JSX.E
               />
               <input
                 type="checkbox"
-                checked={col.unique}
+                checked={col.unique || col.primaryKey}
+                disabled={col.primaryKey}
                 title="Unique"
                 onChange={(e) => updateColumn(col.key, { unique: e.target.checked })}
               />
@@ -212,15 +261,35 @@ export function NewTableModal({ onClose }: { onClose: () => void }): React.JSX.E
         </button>
       </div>
 
+      {isEditing && (
+        <p className="db-hint">
+          Saving rebuilds the table with the new structure and saves a backup first. Removed columns
+          and converted types may affect existing data.
+        </p>
+      )}
       {error && <p className="form-error">{error}</p>}
       <div className="modal-actions">
         <button className="btn" onClick={onClose}>
           Cancel
         </button>
         <button className="btn primary" onClick={() => void submit()} disabled={busy}>
-          Create table
+          {isEditing ? 'Save changes' : 'Create table'}
         </button>
       </div>
     </Modal>
   )
+}
+
+export function NewTableModal({ onClose }: { onClose: () => void }): React.JSX.Element {
+  return <TableEditorModal onClose={onClose} />
+}
+
+export function EditTableModal({
+  object,
+  onClose
+}: {
+  object: DatabaseObject
+  onClose: () => void
+}): React.JSX.Element {
+  return <TableEditorModal object={object} onClose={onClose} />
 }

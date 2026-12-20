@@ -1,7 +1,10 @@
 import type {
+  DatabaseAlterTableInput,
   DatabaseCreateTableInput,
+  DatabaseDeleteRowInput,
   DatabaseInsertRowInput,
-  DatabaseQueryRequest
+  DatabaseQueryRequest,
+  DatabaseUpdateRowInput
 } from '@shared/database'
 
 export type DatabaseOp =
@@ -10,7 +13,11 @@ export type DatabaseOp =
   | { kind: 'schema' }
   | { kind: 'query'; request: DatabaseQueryRequest }
   | { kind: 'createTable'; input: DatabaseCreateTableInput }
+  | { kind: 'alterTable'; input: DatabaseAlterTableInput }
+  | { kind: 'deleteTable'; name: string }
   | { kind: 'insertRow'; input: DatabaseInsertRowInput }
+  | { kind: 'updateRow'; input: DatabaseUpdateRowInput }
+  | { kind: 'deleteRow'; input: DatabaseDeleteRowInput }
 
 export interface DatabaseExecRequest {
   type: 'exec'

@@ -72,12 +72,15 @@ import type {
 } from './types'
 import type { DashboardSnapshot } from './dashboard'
 import type {
+  DatabaseAlterTableInput,
   DatabaseCreateTableInput,
+  DatabaseDeleteRowInput,
   DatabaseInsertRowInput,
   DatabaseMeta,
   DatabaseQueryRequest,
   DatabaseQueryResult,
-  DatabaseSchema
+  DatabaseSchema,
+  DatabaseUpdateRowInput
 } from './database'
 import type { ScheduleJobEvent } from './scheduleJobs'
 
@@ -429,8 +432,19 @@ export function createApi(t: Transport) {
         id: string,
         input: DatabaseCreateTableInput
       ): Promise<DatabaseSchema> => invoke('database:createTable', project, id, input),
+      alterTable: (
+        project: string,
+        id: string,
+        input: DatabaseAlterTableInput
+      ): Promise<DatabaseSchema> => invoke('database:alterTable', project, id, input),
+      deleteTable: (project: string, id: string, name: string): Promise<DatabaseSchema> =>
+        invoke('database:deleteTable', project, id, name),
       insertRow: (project: string, id: string, input: DatabaseInsertRowInput): Promise<number> =>
-        invoke('database:insertRow', project, id, input)
+        invoke('database:insertRow', project, id, input),
+      updateRow: (project: string, id: string, input: DatabaseUpdateRowInput): Promise<number> =>
+        invoke('database:updateRow', project, id, input),
+      deleteRow: (project: string, id: string, input: DatabaseDeleteRowInput): Promise<number> =>
+        invoke('database:deleteRow', project, id, input)
     },
 
     gallery: {

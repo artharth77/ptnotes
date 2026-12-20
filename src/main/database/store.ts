@@ -4,14 +4,19 @@ import { slugify } from '@shared/slug'
 import {
   validateDatabaseId,
   validateProjectKey,
+  type DatabaseAlterTableInput,
   type DatabaseCreateTableInput,
+  type DatabaseDeleteRowInput,
   type DatabaseInsertRowInput,
   type DatabaseMeta,
   type DatabaseQueryRequest,
   type DatabaseQueryResult,
-  type DatabaseSchema
+  type DatabaseSchema,
+  type DatabaseUpdateRowInput
 } from '@shared/database'
 import { runDatabaseOp } from './runner'
+
+const MAX_BACKUPS_PER_DATABASE = 10
 
 /**
  * Per-project SQLite database files under `<project>/database/<id>.db`.
@@ -36,6 +41,37 @@ export class DatabaseStore {
 
   dbPath(project: string, id: string): string {
     return join(this.dbDir(project), `${validateDatabaseId(id)}.db`)
+  }
+
+  private backupsDir(project: string, id: string): string {
+    return join(this.dbDir(project), '.backups', validateDatabaseId(id))
+  }
+
+  private async createBackup(project: string, id: string, label: string): Promise<string> {
+    const dbPath = await this.requireDb(project, id)
+    const dir = this.backupsDir(project, id)
+    await fs.mkdir(dir, { recursive: true })
+    const safeLabel = slugify(label).slice(0, 40) || 'backup'
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    let filename = `${stamp}-${safeLabel}.db`
+    let counter = 1
+    while (existsSync(join(dir, filename))) {
+      filename = `${stamp}-${safeLabel}-${counter++}.db`
+    }
+    const dest = join(dir, filename)
+    await fs.copyFile(dbPath, dest)
+    await this.pruneBackups(dir)
+    return dest
+  }
+
+  private async pruneBackups(dir: string): Promise<void> {
+    const entries = await fs.readdir(dir).catch(() => [])
+    const backups = entries.filter((name) => name.toLowerCase().endsWith('.db')).sort()
+    const excess = backups.length - MAX_BACKUPS_PER_DATABASE
+    if (excess <= 0) return
+    for (const name of backups.slice(0, excess)) {
+      await fs.rm(join(dir, name), { force: true }).catch(() => {})
+    }
   }
 
   private async requireDb(project: string, id: string): Promise<string> {
@@ -112,6 +148,12 @@ export class DatabaseStore {
       const newPath = this.dbPath(project, newId)
       if (existsSync(newPath)) throw new Error(`A database named "${newId}" already exists.`)
       await fs.rename(oldPath, newPath)
+      const oldBackups = this.backupsDir(project, oldId)
+      const newBackups = this.backupsDir(project, newId)
+      if (existsSync(oldBackups)) {
+        await fs.rm(newBackups, { recursive: true, force: true }).catch(() => {})
+        await fs.rename(oldBackups, newBackups).catch(() => {})
+      }
     }
     return this.listDatabases(project)
   }
@@ -123,6 +165,7 @@ export class DatabaseStore {
     for (const suffix of ['-journal', '-wal', '-shm']) {
       await fs.rm(`${path}${suffix}`, { force: true }).catch(() => {})
     }
+    await fs.rm(this.backupsDir(project, clean), { recursive: true, force: true }).catch(() => {})
     return this.listDatabases(project)
   }
 
@@ -149,9 +192,45 @@ export class DatabaseStore {
     return (await runDatabaseOp(path, { kind: 'createTable', input })) as DatabaseSchema
   }
 
+  async alterTable(
+    project: string,
+    id: string,
+    input: DatabaseAlterTableInput
+  ): Promise<DatabaseSchema> {
+    const clean = validateDatabaseId(id)
+    await this.requireDb(project, clean)
+    await this.createBackup(project, clean, String(input.object ?? 'table'))
+    const path = this.dbPath(project, clean)
+    return (await runDatabaseOp(path, { kind: 'alterTable', input })) as DatabaseSchema
+  }
+
+  async deleteTable(project: string, id: string, name: string): Promise<DatabaseSchema> {
+    const clean = validateDatabaseId(id)
+    await this.requireDb(project, clean)
+    await this.createBackup(project, clean, `delete-${String(name ?? 'table')}`)
+    const path = this.dbPath(project, clean)
+    return (await runDatabaseOp(path, { kind: 'deleteTable', name })) as DatabaseSchema
+  }
+
   async insertRow(project: string, id: string, input: DatabaseInsertRowInput): Promise<number> {
     const path = await this.requireDb(project, id)
     const result = (await runDatabaseOp(path, { kind: 'insertRow', input })) as {
+      changes?: number
+    }
+    return result.changes ?? 0
+  }
+
+  async updateRow(project: string, id: string, input: DatabaseUpdateRowInput): Promise<number> {
+    const path = await this.requireDb(project, id)
+    const result = (await runDatabaseOp(path, { kind: 'updateRow', input })) as {
+      changes?: number
+    }
+    return result.changes ?? 0
+  }
+
+  async deleteRow(project: string, id: string, input: DatabaseDeleteRowInput): Promise<number> {
+    const path = await this.requireDb(project, id)
+    const result = (await runDatabaseOp(path, { kind: 'deleteRow', input })) as {
       changes?: number
     }
     return result.changes ?? 0

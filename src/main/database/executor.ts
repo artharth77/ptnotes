@@ -4,16 +4,23 @@ import { DatabaseSync, constants } from 'node:sqlite'
 import {
   buildCreateTableSql,
   buildDataQuery,
+  buildDeleteRowSql,
   buildInsertRowSql,
+  buildUpdateRowSql,
   findDatabaseObject,
   friendlyDatabaseError,
   logicalTypeFromDeclared,
   quoteIdent,
+  rowKeyUsesRowid,
+  validateDatabaseIdentifier,
+  type DatabaseAlterColumnDef,
+  type DatabaseAlterTableInput,
   type DatabaseCell,
   type DatabaseColumn,
   type DatabaseObject,
   type DatabaseQueryResult,
-  type DatabaseSchema
+  type DatabaseSchema,
+  type DatabaseSqlParam
 } from '@shared/database'
 import type { DatabaseOp } from './protocol'
 
@@ -102,6 +109,22 @@ function rowidCandidate(columns: DatabaseColumn[]): string | null {
   return null
 }
 
+function uniqueColumnsForTable(db: DatabaseSync, tableName: string): Set<string> {
+  const unique = new Set<string>()
+  const indexes = db
+    .prepare(`PRAGMA index_list(${quoteIdent(tableName)})`)
+    .all() as unknown as Array<{ name: string; unique?: number }>
+  for (const index of indexes) {
+    if (!index.unique) continue
+    const info = db
+      .prepare(`PRAGMA index_info(${quoteIdent(index.name)})`)
+      .all() as unknown as Array<{ name: string | null }>
+    const cols = info.map((i) => i.name).filter((name): name is string => typeof name === 'string')
+    if (cols.length === 1) unique.add(cols[0])
+  }
+  return unique
+}
+
 function loadSchema(db: DatabaseSync, dbId: string): DatabaseSchema {
   const rows = db
     .prepare(
@@ -130,6 +153,7 @@ function loadSchema(db: DatabaseSync, dbId: string): DatabaseSchema {
       info.some(
         (c) => c.name === primaryKey[0] && (c.type ?? '').trim().toUpperCase() === 'INTEGER'
       )
+    const uniqueColumns = kind === 'table' ? uniqueColumnsForTable(db, row.name) : new Set<string>()
     const columns: DatabaseColumn[] = info.map((c) => ({
       name: c.name,
       type: c.type ?? '',
@@ -138,7 +162,8 @@ function loadSchema(db: DatabaseSync, dbId: string): DatabaseSchema {
       defaultValue: c.dflt_value ?? null,
       primaryKey: c.pk > 0,
       primaryKeyOrder: c.pk > 0 ? c.pk : 0,
-      autoIncrement: rowidAliasPk && c.name === primaryKey[0]
+      autoIncrement: rowidAliasPk && c.name === primaryKey[0],
+      unique: kind === 'table' && c.pk === 0 && uniqueColumns.has(c.name)
     }))
     const rowid = kind === 'table' && !withoutRowid ? rowidCandidate(columns) : null
 
@@ -171,6 +196,17 @@ function normalizeCell(value: unknown): DatabaseCell {
   return String(value)
 }
 
+function normalizeKeyValue(value: unknown): DatabaseSqlParam {
+  if (value === null || value === undefined) return null
+  if (typeof value === 'string' || typeof value === 'number') return value
+  if (typeof value === 'bigint') {
+    const num = Number(value)
+    return Number.isSafeInteger(num) ? num : value.toString()
+  }
+  if (typeof value === 'boolean') return value ? 1 : 0
+  return null
+}
+
 function metaCounts(db: DatabaseSync): { tableCount: number; viewCount: number } {
   const rows = db
     .prepare("SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view')")
@@ -188,7 +224,7 @@ function metaCounts(db: DatabaseSync): { tableCount: number; viewCount: number }
 
 function openConfigured(
   dbPath: string,
-  opts: { create?: boolean; readOnly?: boolean }
+  opts: { create?: boolean; readOnly?: boolean; foreignKeys?: boolean }
 ): DatabaseSync {
   if (!opts.create && !existsSync(dbPath)) {
     throw new Error('Database not found.')
@@ -196,9 +232,124 @@ function openConfigured(
   const db = new DatabaseSync(dbPath)
   db.exec('PRAGMA busy_timeout = 5000;')
   db.exec('PRAGMA journal_mode = DELETE;')
-  db.exec('PRAGMA foreign_keys = ON;')
+  if (opts.foreignKeys !== false) db.exec('PRAGMA foreign_keys = ON;')
   if (opts.readOnly) db.exec('PRAGMA query_only = ON;')
   return db
+}
+
+let tempTableCounter = 0
+
+function nextTempTableName(schema: DatabaseSchema): string {
+  const existing = new Set([...schema.tables, ...schema.views].map((o) => o.name.toLowerCase()))
+  let name = ''
+  do {
+    name = `__ptnotes_rebuild_${Date.now().toString(36)}_${tempTableCounter++}`
+  } while (existing.has(name.toLowerCase()) || name.length > 60)
+  return name
+}
+
+function alterTableInPlace(
+  db: DatabaseSync,
+  dbId: string,
+  input: DatabaseAlterTableInput
+): DatabaseSchema {
+  const schema = loadSchema(db, dbId)
+  const oldName = String(input.object ?? '').trim()
+  const oldObj = findDatabaseObject(schema, oldName)
+  if (!oldObj) throw new Error(`Table not found: ${input.object}`)
+  if (oldObj.kind !== 'table') throw new Error('Views cannot be edited.')
+
+  const newName = validateDatabaseIdentifier(input.name, 'Table name')
+  const conflict = [...schema.tables, ...schema.views].find(
+    (o) => o.name !== oldObj.name && o.name.toLowerCase() === newName.toLowerCase()
+  )
+  if (conflict) throw new Error(`A table or view named "${newName}" already exists.`)
+
+  const defs = input.columns ?? []
+  if (defs.length === 0) throw new Error('A table needs at least one column.')
+
+  const oldByName = new Map(oldObj.columns.map((c) => [c.name, c]))
+  const oldByLower = new Map(oldObj.columns.map((c) => [c.name.toLowerCase(), c]))
+  const usedSources = new Set<string>()
+  const cleanColumns: Array<DatabaseAlterColumnDef & { name: string }> = []
+  for (const raw of defs) {
+    const name = validateDatabaseIdentifier(raw.name, 'Column name')
+    const sourceRaw = raw.sourceName == null ? '' : String(raw.sourceName).trim()
+    let sourceName: string | null = null
+    if (sourceRaw) {
+      const oldCol = oldByName.get(sourceRaw) ?? oldByLower.get(sourceRaw.toLowerCase())
+      if (!oldCol) throw new Error(`Original column not found: ${sourceRaw}`)
+      if (usedSources.has(oldCol.name)) {
+        throw new Error(`Column "${oldCol.name}" is mapped more than once.`)
+      }
+      usedSources.add(oldCol.name)
+      sourceName = oldCol.name
+    }
+    cleanColumns.push({ ...raw, name, sourceName })
+  }
+
+  const rowCountRow = db
+    .prepare(`SELECT COUNT(*) AS n FROM ${quoteIdent(oldObj.name)}`)
+    .get() as unknown as { n?: number | bigint } | undefined
+  const rowCount = Number(rowCountRow?.n ?? 0)
+  if (rowCount > 0) {
+    for (const col of cleanColumns) {
+      if (col.sourceName) continue
+      const hasDefault =
+        typeof col.defaultValue === 'string' &&
+        col.defaultValue.trim() !== '' &&
+        col.defaultValue.trim().toUpperCase() !== 'NULL'
+      if ((col.notNull || col.primaryKey) && !col.autoIncrement && !hasDefault) {
+        throw new Error(
+          `New column "${col.name}" is required and needs a default value for the existing rows.`
+        )
+      }
+    }
+  }
+
+  const tempName = nextTempTableName(schema)
+  const createSql = buildCreateTableSql({
+    name: tempName,
+    columns: cleanColumns.map(({ sourceName: _source, ...def }) => def)
+  })
+  const mapped = cleanColumns.filter(
+    (c): c is DatabaseAlterColumnDef & { name: string; sourceName: string } =>
+      typeof c.sourceName === 'string'
+  )
+  const newCols = mapped.map((c) => quoteIdent(c.name)).join(', ')
+  const oldCols = mapped.map((c) => quoteIdent(c.sourceName)).join(', ')
+
+  db.exec('BEGIN IMMEDIATE')
+  let committed = false
+  try {
+    db.exec(createSql)
+    if (mapped.length > 0) {
+      db.exec(
+        `INSERT INTO ${quoteIdent(tempName)} (${newCols}) SELECT ${oldCols} FROM ${quoteIdent(oldObj.name)}`
+      )
+    } else {
+      for (let i = 0; i < rowCount; i++) {
+        db.exec(`INSERT INTO ${quoteIdent(tempName)} DEFAULT VALUES`)
+      }
+    }
+    db.exec(`DROP TABLE ${quoteIdent(oldObj.name)}`)
+    db.exec(`ALTER TABLE ${quoteIdent(tempName)} RENAME TO ${quoteIdent(newName)}`)
+    const fkProblems = db.prepare('PRAGMA foreign_key_check').all() as unknown[]
+    if (fkProblems.length > 0) {
+      throw new Error('This change would break a relationship between tables.')
+    }
+    db.exec('COMMIT')
+    committed = true
+  } finally {
+    if (!committed) {
+      try {
+        db.exec('ROLLBACK')
+      } catch {
+        // The transaction may already be rolled back by SQLite.
+      }
+    }
+  }
+  return loadSchema(db, dbId)
 }
 
 /**
@@ -218,7 +369,7 @@ export function executeDatabaseOp(dbPath: string, op: DatabaseOp): unknown {
   }
 
   const readOnly = op.kind === 'meta' || op.kind === 'schema' || op.kind === 'query'
-  const db = openConfigured(dbPath, { readOnly })
+  const db = openConfigured(dbPath, { readOnly, foreignKeys: op.kind !== 'alterTable' })
   try {
     installAuthorizer(db)
     try {
@@ -231,7 +382,8 @@ export function executeDatabaseOp(dbPath: string, op: DatabaseOp): unknown {
           const schema = loadSchema(db, dbId)
           const object = findDatabaseObject(schema, op.request.object)
           if (!object) throw new Error(`Table or view not found: ${op.request.object}`)
-          const built = buildDataQuery(object, op.request)
+          const usesRowId = rowKeyUsesRowid(object)
+          const built = buildDataQuery(object, op.request, { includeRowId: usesRowId })
           const countRow = db.prepare(built.countSql).get(...built.countParams) as unknown as
             { total?: number | bigint } | undefined
           const total = Number(countRow?.total ?? 0)
@@ -239,14 +391,33 @@ export function executeDatabaseOp(dbPath: string, op: DatabaseOp): unknown {
           stmt.setReturnArrays(true)
           const columnMeta = stmt.columns()
           const rawRows = stmt.all(...built.params) as unknown as unknown[][]
-          const rows = rawRows.map((row) => row.map(normalizeCell))
+          const rawColumns =
+            columnMeta.length > 0
+              ? columnMeta.map((c) => c.name)
+              : usesRowId
+                ? [...built.columns, '__ptnotes_rowid']
+                : built.columns
+          const displayColumns =
+            usesRowId && rawColumns.length > built.columns.length
+              ? rawColumns.slice(0, built.columns.length)
+              : rawColumns
+          const rows = rawRows.map((row) =>
+            (usesRowId ? row.slice(0, row.length - 1) : row).map(normalizeCell)
+          )
+          const pkIndexes = object.primaryKey.map((name) => rawColumns.indexOf(name))
+          const rowKeys = rawRows.map((row) => {
+            if (object.kind !== 'table' || !object.editable) return []
+            if (usesRowId) return [normalizeKeyValue(row[row.length - 1])]
+            return pkIndexes.map((i) => normalizeKeyValue(i >= 0 ? row[i] : null))
+          })
           const result: DatabaseQueryResult = {
-            columns: columnMeta.length > 0 ? columnMeta.map((c) => c.name) : built.columns,
+            columns: displayColumns,
             rows,
             total,
             limit: built.limit,
             offset: built.offset,
-            hasMore: built.offset + rows.length < total
+            hasMore: built.offset + rows.length < total,
+            rowKeys
           }
           return result
         }
@@ -273,6 +444,33 @@ export function executeDatabaseOp(dbPath: string, op: DatabaseOp): unknown {
           const built = buildInsertRowSql(object, op.input.values)
           const info = db.prepare(built.sql).run(...built.params)
           return { changes: Number(info.changes) }
+        }
+        case 'updateRow': {
+          const schema = loadSchema(db, dbId)
+          const object = findDatabaseObject(schema, op.input.object)
+          if (!object) throw new Error(`Table not found: ${op.input.object}`)
+          const built = buildUpdateRowSql(object, op.input.key, op.input.values)
+          const info = db.prepare(built.sql).run(...built.params)
+          return { changes: Number(info.changes) }
+        }
+        case 'deleteRow': {
+          const schema = loadSchema(db, dbId)
+          const object = findDatabaseObject(schema, op.input.object)
+          if (!object) throw new Error(`Table not found: ${op.input.object}`)
+          const built = buildDeleteRowSql(object, op.input.key)
+          const info = db.prepare(built.sql).run(...built.params)
+          return { changes: Number(info.changes) }
+        }
+        case 'alterTable':
+          return alterTableInPlace(db, dbId, op.input)
+        case 'deleteTable': {
+          const schema = loadSchema(db, dbId)
+          const wanted = String(op.name ?? '').trim()
+          const object = findDatabaseObject(schema, wanted)
+          if (!object) throw new Error(`Table or view not found: ${wanted}`)
+          if (object.kind !== 'table') throw new Error('Only tables can be deleted here.')
+          db.exec(`DROP TABLE ${quoteIdent(object.name)}`)
+          return loadSchema(db, dbId)
         }
         default:
           return null

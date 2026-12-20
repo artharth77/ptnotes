@@ -36,6 +36,8 @@ export interface DatabaseColumn {
   primaryKeyOrder: number
   /** True when the value is generated automatically (INTEGER PRIMARY KEY rowid alias). */
   autoIncrement: boolean
+  /** True when the column has a single-column UNIQUE constraint or unique index. */
+  unique: boolean
 }
 
 export interface DatabaseObject {
@@ -106,6 +108,8 @@ export interface DatabaseQueryResult {
   limit: number
   offset: number
   hasMore: boolean
+  /** Row identity values (primary key columns or rowid) matching `rows`. */
+  rowKeys: DatabaseSqlParam[][]
 }
 
 export interface DatabaseColumnDef {
@@ -123,11 +127,33 @@ export interface DatabaseCreateTableInput {
   columns: DatabaseColumnDef[]
 }
 
+export interface DatabaseAlterColumnDef extends DatabaseColumnDef {
+  /** Original column name on the existing table; null/omitted for a new column. */
+  sourceName?: string | null
+}
+
+export interface DatabaseAlterTableInput {
+  object: string
+  name: string
+  columns: DatabaseAlterColumnDef[]
+}
+
 export type DatabaseInputValue = string | number | boolean | null
 
 export interface DatabaseInsertRowInput {
   object: string
   values: Record<string, DatabaseInputValue>
+}
+
+export interface DatabaseUpdateRowInput {
+  object: string
+  key: DatabaseSqlParam[]
+  values: Record<string, DatabaseInputValue>
+}
+
+export interface DatabaseDeleteRowInput {
+  object: string
+  key: DatabaseSqlParam[]
 }
 
 export type DatabaseSqlParam = string | number | null
@@ -254,6 +280,39 @@ export function parseBooleanFilterInput(raw: string): 0 | 1 | null {
   return null
 }
 
+function unquoteSingleStringLiteral(value: string): string | null {
+  if (value.length >= 2 && value.startsWith("'") && value.endsWith("'")) {
+    return value.slice(1, -1).replace(/''/g, "'")
+  }
+  return null
+}
+
+/** Parse a SQLite default value for a Yes/No column (1/0, Yes/No, True/False, Y/N, T/F). */
+export function parseBooleanDefaultValue(raw: string | null | undefined): 0 | 1 | null {
+  if (raw == null) return null
+  const trimmed = String(raw).trim()
+  if (!trimmed || trimmed.toUpperCase() === 'NULL') return null
+  return parseBooleanFilterInput(unquoteSingleStringLiteral(trimmed) ?? trimmed)
+}
+
+/** Convert a schema default (raw SQL literal) into the text shown in an input field. */
+export function defaultValueForEditor(
+  type: DatabaseColumnType,
+  raw: string | null | undefined
+): string {
+  const value = (raw ?? '').trim()
+  if (!value) return ''
+  const inner = unquoteSingleStringLiteral(value)
+  if (type === 'boolean') {
+    const parsed = parseBooleanDefaultValue(value)
+    return parsed === null ? (inner ?? value) : String(parsed)
+  }
+  if (type === 'text' || type === 'longtext' || type === 'date' || type === 'datetime') {
+    return inner ?? value
+  }
+  return value
+}
+
 export function findDatabaseObject(
   schema: DatabaseSchema,
   name: string
@@ -269,6 +328,11 @@ export interface BuiltDataQuery {
   limit: number
   offset: number
   columns: string[]
+  hiddenRowId: boolean
+}
+
+export interface DataQueryOptions {
+  includeRowId?: boolean
 }
 
 function buildWhere(
@@ -391,13 +455,16 @@ function buildWhere(
 
 export function buildDataQuery(
   object: DatabaseObject,
-  request: DatabaseQueryRequest
+  request: DatabaseQueryRequest,
+  options: DataQueryOptions = {}
 ): BuiltDataQuery {
   if (request.object !== object.name) {
     throw new Error(`Object not found: ${request.object}`)
   }
   const columns = object.columns.map((c) => c.name)
   const quotedColumns = columns.map(quoteIdent).join(', ')
+  const hiddenRowId = !!(options.includeRowId && rowKeyUsesRowid(object))
+  const extraSelect = hiddenRowId ? `, ${quoteIdent(object.rowidName!)} AS "__ptnotes_rowid"` : ''
   const { clause, params: whereParams } = buildWhere(object, request)
 
   const columnNames = new Set(columns)
@@ -424,13 +491,14 @@ export function buildDataQuery(
 
   const from = `FROM ${quoteIdent(object.name)}`
   return {
-    sql: `SELECT ${quotedColumns} ${from}${clause}${orderClause} LIMIT ? OFFSET ?`,
+    sql: `SELECT ${quotedColumns}${extraSelect} ${from}${clause}${orderClause} LIMIT ? OFFSET ?`,
     countSql: `SELECT COUNT(*) AS total ${from}${clause}`,
     params: [...whereParams, limit, offset],
     countParams: whereParams,
     limit,
     offset,
-    columns
+    columns,
+    hiddenRowId
   }
 }
 
@@ -439,9 +507,12 @@ function normalizeDefaultValue(raw: string, type: DatabaseColumnType, columnName
   if (/[;\n\r]/.test(def)) throw new Error(`Invalid default value for "${columnName}".`)
   const upper = def.toUpperCase()
   if (type === 'boolean') {
-    if (upper === 'YES' || upper === 'TRUE') return '1'
-    if (upper === 'NO' || upper === 'FALSE') return '0'
-    return def
+    if (upper === 'NULL' || /^\(.*\)$/.test(def)) return def
+    const parsed = parseBooleanDefaultValue(def)
+    if (parsed !== null) return String(parsed)
+    throw new Error(
+      `Invalid default value for "${columnName}": use 1/0, Yes/No, True/False, Y/N, or T/F.`
+    )
   }
   if (type === 'text' || type === 'longtext' || type === 'date' || type === 'datetime') {
     if (
@@ -518,6 +589,45 @@ export function buildCreateTableSql(input: DatabaseCreateTableInput): string {
   return `CREATE TABLE ${quoteIdent(tableName)} (\n  ${parts.join(',\n  ')}\n)`
 }
 
+function normalizeInputValue(
+  col: DatabaseColumn,
+  value: DatabaseInputValue | undefined
+): DatabaseSqlParam {
+  if (value === null || value === undefined) return null
+  if (col.logicalType === 'boolean') {
+    if (typeof value === 'boolean') return value ? 1 : 0
+    if (value === 0 || value === 1) return value
+    if (typeof value === 'string') {
+      const lower = value.trim().toLowerCase()
+      if (lower === 'yes' || lower === 'true' || lower === '1') return 1
+      if (lower === 'no' || lower === 'false' || lower === '0') return 0
+    }
+    throw new Error(`"${col.name}" must be Yes or No.`)
+  }
+  if (col.logicalType === 'integer') {
+    const num =
+      typeof value === 'number'
+        ? value
+        : typeof value === 'string' && /^[+-]?\d+$/.test(value.trim())
+          ? Number(value.trim())
+          : NaN
+    if (!Number.isInteger(num)) throw new Error(`"${col.name}" must be a whole number.`)
+    return num
+  }
+  if (col.logicalType === 'real' || col.logicalType === 'numeric') {
+    const num =
+      typeof value === 'number'
+        ? value
+        : typeof value === 'string' && value.trim() !== ''
+          ? Number(value)
+          : NaN
+    if (!Number.isFinite(num)) throw new Error(`"${col.name}" must be a number.`)
+    return num
+  }
+  if (typeof value === 'boolean') return value ? 1 : 0
+  return value
+}
+
 export function buildInsertRowSql(
   object: DatabaseObject,
   values: Record<string, DatabaseInputValue>
@@ -529,17 +639,8 @@ export function buildInsertRowSql(
   for (const [name, value] of Object.entries(values ?? {})) {
     const col = byName.get(name)
     if (!col) continue
-    if (col.logicalType === 'integer' && value !== null && value !== undefined) {
-      const isWholeNumber =
-        typeof value === 'number'
-          ? Number.isInteger(value)
-          : typeof value === 'string' && /^[+-]?\d+$/.test(value.trim())
-      if (!isWholeNumber) throw new Error(`"${name}" must be a whole number.`)
-    }
     names.push(name)
-    if (value === null || value === undefined) params.push(null)
-    else if (typeof value === 'boolean') params.push(value ? 1 : 0)
-    else params.push(value)
+    params.push(normalizeInputValue(col, value))
   }
   if (names.length === 0) {
     return { sql: `INSERT INTO ${quoteIdent(object.name)} DEFAULT VALUES`, params: [] }
@@ -548,6 +649,71 @@ export function buildInsertRowSql(
   return {
     sql: `INSERT INTO ${quoteIdent(object.name)} (${names.map(quoteIdent).join(', ')}) VALUES (${placeholders})`,
     params
+  }
+}
+
+export function rowKeyUsesRowid(object: DatabaseObject): boolean {
+  if (object.kind !== 'table' || !object.editable) return false
+  if (object.primaryKey.length === 0) return !!object.rowidName
+  const hasBlobPk = object.primaryKey.some(
+    (name) => object.columns.find((c) => c.name === name)?.logicalType === 'blob'
+  )
+  return hasBlobPk && !!object.rowidName
+}
+
+function buildRowKeyWhere(
+  object: DatabaseObject,
+  key: DatabaseSqlParam[]
+): { clause: string; params: DatabaseSqlParam[] } {
+  if (object.kind !== 'table' || !object.editable) throw new Error('Views are read-only.')
+  const keys = Array.isArray(key) ? key : []
+  if (!rowKeyUsesRowid(object) && object.primaryKey.length > 0) {
+    if (keys.length !== object.primaryKey.length) throw new Error('Invalid row key.')
+    return {
+      clause: object.primaryKey.map((name) => `${quoteIdent(name)} IS ?`).join(' AND '),
+      params: keys.map((value) => (value === undefined ? null : value))
+    }
+  }
+  if (object.rowidName) {
+    if (keys.length !== 1) throw new Error('Invalid row key.')
+    return {
+      clause: `${quoteIdent(object.rowidName)} = ?`,
+      params: [keys[0] === undefined ? null : keys[0]]
+    }
+  }
+  throw new Error('This table has no row identifier.')
+}
+
+export function buildUpdateRowSql(
+  object: DatabaseObject,
+  key: DatabaseSqlParam[],
+  values: Record<string, DatabaseInputValue>
+): { sql: string; params: DatabaseSqlParam[] } {
+  const byName = new Map(object.columns.map((c) => [c.name, c]))
+  const assignments: string[] = []
+  const params: DatabaseSqlParam[] = []
+  for (const [name, value] of Object.entries(values ?? {})) {
+    const col = byName.get(name)
+    if (!col) throw new Error(`Column not found: ${name}`)
+    assignments.push(`${quoteIdent(name)} = ?`)
+    params.push(normalizeInputValue(col, value))
+  }
+  if (assignments.length === 0) throw new Error('No changes provided.')
+  const where = buildRowKeyWhere(object, key)
+  return {
+    sql: `UPDATE ${quoteIdent(object.name)} SET ${assignments.join(', ')} WHERE ${where.clause}`,
+    params: [...params, ...where.params]
+  }
+}
+
+export function buildDeleteRowSql(
+  object: DatabaseObject,
+  key: DatabaseSqlParam[]
+): { sql: string; params: DatabaseSqlParam[] } {
+  const where = buildRowKeyWhere(object, key)
+  return {
+    sql: `DELETE FROM ${quoteIdent(object.name)} WHERE ${where.clause}`,
+    params: where.params
   }
 }
 
