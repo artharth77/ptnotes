@@ -71,6 +71,14 @@ import type {
   ToolsetSettings
 } from './types'
 import type { DashboardSnapshot } from './dashboard'
+import type {
+  DatabaseCreateTableInput,
+  DatabaseInsertRowInput,
+  DatabaseMeta,
+  DatabaseQueryRequest,
+  DatabaseQueryResult,
+  DatabaseSchema
+} from './database'
 import type { ScheduleJobEvent } from './scheduleJobs'
 
 /** Which runtime the API is served by: the Electron preload or the web bridge. */
@@ -399,6 +407,30 @@ export function createApi(t: Transport) {
     dashboard: {
       getSnapshot: (project: string): Promise<DashboardSnapshot> =>
         invoke('dashboard:getSnapshot', project)
+    },
+
+    database: {
+      listDatabases: (project: string): Promise<DatabaseMeta[]> => invoke('database:list', project),
+      createDatabase: (project: string, name: string): Promise<DatabaseMeta> =>
+        invoke('database:create', project, name),
+      renameDatabase: (project: string, id: string, newName: string): Promise<DatabaseMeta[]> =>
+        invoke('database:rename', project, id, newName),
+      deleteDatabase: (project: string, id: string): Promise<DatabaseMeta[]> =>
+        invoke('database:delete', project, id),
+      schema: (project: string, id: string): Promise<DatabaseSchema> =>
+        invoke('database:schema', project, id),
+      query: (
+        project: string,
+        id: string,
+        request: DatabaseQueryRequest
+      ): Promise<DatabaseQueryResult> => invoke('database:query', project, id, request),
+      createTable: (
+        project: string,
+        id: string,
+        input: DatabaseCreateTableInput
+      ): Promise<DatabaseSchema> => invoke('database:createTable', project, id, input),
+      insertRow: (project: string, id: string, input: DatabaseInsertRowInput): Promise<number> =>
+        invoke('database:insertRow', project, id, input)
     },
 
     gallery: {

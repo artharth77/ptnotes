@@ -30,7 +30,7 @@ export interface NoteSearchMatch {
   matchEnd: number
 }
 
-export type Tab = 'notes' | 'kanban' | 'planner' | 'dashboard' | 'modules' | 'files'
+export type Tab = 'notes' | 'kanban' | 'planner' | 'database' | 'dashboard' | 'modules' | 'files'
 
 export interface AIProviderConfig {
   baseUrl: string

@@ -1,0 +1,159 @@
+import { existsSync, promises as fs } from 'fs'
+import { join } from 'path'
+import { slugify } from '@shared/slug'
+import {
+  validateDatabaseId,
+  validateProjectKey,
+  type DatabaseCreateTableInput,
+  type DatabaseInsertRowInput,
+  type DatabaseMeta,
+  type DatabaseQueryRequest,
+  type DatabaseQueryResult,
+  type DatabaseSchema
+} from '@shared/database'
+import { runDatabaseOp } from './runner'
+
+/**
+ * Per-project SQLite database files under `<project>/database/<id>.db`.
+ * Every SQL statement runs through the isolated database worker (or the
+ * in-process fallback in plain-Node tests); the DB is opened and closed per
+ * operation, with DELETE journal mode so no sidecar files remain.
+ */
+export class DatabaseStore {
+  private getRoot: () => string
+
+  constructor(getRoot: () => string) {
+    this.getRoot = getRoot
+  }
+
+  setRootDir(root: string): void {
+    this.getRoot = () => root
+  }
+
+  private dbDir(project: string): string {
+    return join(this.getRoot(), validateProjectKey(project), 'database')
+  }
+
+  dbPath(project: string, id: string): string {
+    return join(this.dbDir(project), `${validateDatabaseId(id)}.db`)
+  }
+
+  private async requireDb(project: string, id: string): Promise<string> {
+    const path = this.dbPath(project, id)
+    try {
+      await fs.access(path)
+    } catch {
+      throw new Error(`Database not found: ${id}`)
+    }
+    return path
+  }
+
+  private async metaFor(project: string, id: string): Promise<DatabaseMeta> {
+    const path = this.dbPath(project, id)
+    const stat = await fs.stat(path)
+    const counts = (await runDatabaseOp(path, { kind: 'meta' }).catch(() => ({
+      tableCount: 0,
+      viewCount: 0
+    }))) as { tableCount?: number; viewCount?: number }
+    return {
+      id,
+      name: id,
+      size: stat.size,
+      modifiedAt: stat.mtimeMs,
+      tableCount: counts.tableCount ?? 0,
+      viewCount: counts.viewCount ?? 0
+    }
+  }
+
+  async listDatabases(project: string): Promise<DatabaseMeta[]> {
+    const dir = this.dbDir(project)
+    const entries = await fs
+      .readdir(dir, { withFileTypes: true })
+      .catch((err: NodeJS.ErrnoException) => {
+        if (err.code === 'ENOENT') return []
+        throw err
+      })
+    const ids: string[] = []
+    for (const entry of entries) {
+      if (!entry.isFile()) continue
+      if (entry.name.startsWith('.')) continue
+      if (!entry.name.toLowerCase().endsWith('.db')) continue
+      try {
+        ids.push(validateDatabaseId(entry.name.slice(0, -3)))
+      } catch {
+        // Ignore files whose names are not valid database ids.
+      }
+    }
+    ids.sort((a, b) => a.localeCompare(b))
+    return Promise.all(ids.map((id) => this.metaFor(project, id)))
+  }
+
+  async createDatabase(project: string, name: string): Promise<DatabaseMeta> {
+    const trimmed = String(name ?? '').trim()
+    if (!trimmed) throw new Error('Database name is required.')
+    if (!slugify(trimmed)) throw new Error('Database name needs at least one letter or number.')
+    const id = validateDatabaseId(slugify(trimmed))
+    const dir = this.dbDir(project)
+    await fs.mkdir(dir, { recursive: true })
+    const path = join(dir, `${id}.db`)
+    if (existsSync(path)) throw new Error(`A database named "${id}" already exists.`)
+    await runDatabaseOp(path, { kind: 'init' })
+    return this.metaFor(project, id)
+  }
+
+  async renameDatabase(project: string, id: string, newName: string): Promise<DatabaseMeta[]> {
+    const oldId = validateDatabaseId(id)
+    const oldPath = await this.requireDb(project, oldId)
+    const trimmed = String(newName ?? '').trim()
+    if (!trimmed) throw new Error('Database name is required.')
+    if (!slugify(trimmed)) throw new Error('Database name needs at least one letter or number.')
+    const newId = validateDatabaseId(slugify(trimmed))
+    if (newId !== oldId) {
+      const newPath = this.dbPath(project, newId)
+      if (existsSync(newPath)) throw new Error(`A database named "${newId}" already exists.`)
+      await fs.rename(oldPath, newPath)
+    }
+    return this.listDatabases(project)
+  }
+
+  async deleteDatabase(project: string, id: string): Promise<DatabaseMeta[]> {
+    const clean = validateDatabaseId(id)
+    const path = await this.requireDb(project, clean)
+    await fs.rm(path, { force: true })
+    for (const suffix of ['-journal', '-wal', '-shm']) {
+      await fs.rm(`${path}${suffix}`, { force: true }).catch(() => {})
+    }
+    return this.listDatabases(project)
+  }
+
+  async schema(project: string, id: string): Promise<DatabaseSchema> {
+    const path = await this.requireDb(project, id)
+    return (await runDatabaseOp(path, { kind: 'schema' })) as DatabaseSchema
+  }
+
+  async query(
+    project: string,
+    id: string,
+    request: DatabaseQueryRequest
+  ): Promise<DatabaseQueryResult> {
+    const path = await this.requireDb(project, id)
+    return (await runDatabaseOp(path, { kind: 'query', request })) as DatabaseQueryResult
+  }
+
+  async createTable(
+    project: string,
+    id: string,
+    input: DatabaseCreateTableInput
+  ): Promise<DatabaseSchema> {
+    const path = await this.requireDb(project, id)
+    return (await runDatabaseOp(path, { kind: 'createTable', input })) as DatabaseSchema
+  }
+
+  async insertRow(project: string, id: string, input: DatabaseInsertRowInput): Promise<number> {
+    const path = await this.requireDb(project, id)
+    const result = (await runDatabaseOp(path, { kind: 'insertRow', input })) as {
+      changes?: number
+    }
+    return result.changes ?? 0
+  }
+}

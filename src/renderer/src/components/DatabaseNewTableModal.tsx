@@ -1,0 +1,202 @@
+import { useState } from 'react'
+import { mdiPlus, mdiTrashCanOutline } from '@mdi/js'
+import { DATABASE_COLUMN_TYPES, type DatabaseColumnType } from '@shared/database'
+import { useDatabaseStore } from '../store/useDatabaseStore'
+import { friendlyError } from '../errors'
+import { Modal } from './Modal'
+import { MdiIcon } from './MdiIcon'
+
+interface ColumnDraft {
+  key: number
+  name: string
+  type: DatabaseColumnType
+  primaryKey: boolean
+  notNull: boolean
+  unique: boolean
+  autoIncrement: boolean
+}
+
+let nextKey = 1
+function makeColumn(partial: Partial<ColumnDraft> = {}): ColumnDraft {
+  return {
+    key: nextKey++,
+    name: '',
+    type: 'text',
+    primaryKey: false,
+    notNull: false,
+    unique: false,
+    autoIncrement: false,
+    ...partial
+  }
+}
+
+export function NewTableModal({ onClose }: { onClose: () => void }): React.JSX.Element {
+  const createTable = useDatabaseStore((s) => s.createTable)
+  const [name, setName] = useState('')
+  const [columns, setColumns] = useState<ColumnDraft[]>(() => [
+    makeColumn({
+      name: 'id',
+      type: 'integer',
+      primaryKey: true,
+      notNull: true,
+      autoIncrement: true
+    }),
+    makeColumn({ name: 'name', type: 'text' })
+  ])
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  function updateColumn(key: number, patch: Partial<ColumnDraft>): void {
+    setColumns((cols) => cols.map((c) => (c.key === key ? { ...c, ...patch } : c)))
+  }
+
+  function addColumn(): void {
+    setColumns((cols) => [...cols, makeColumn()])
+  }
+
+  function removeColumn(key: number): void {
+    setColumns((cols) => (cols.length > 1 ? cols.filter((c) => c.key !== key) : cols))
+  }
+
+  async function submit(): Promise<void> {
+    if (busy) return
+    const trimmed = name.trim()
+    if (!trimmed) {
+      setError('Table name is required.')
+      return
+    }
+    const cleaned = columns.map((c) => ({
+      name: c.name.trim(),
+      type: c.type,
+      primaryKey: c.primaryKey,
+      notNull: c.notNull || c.primaryKey,
+      unique: c.unique,
+      autoIncrement: c.autoIncrement && c.primaryKey && c.type === 'integer'
+    }))
+    if (cleaned.some((c) => !c.name)) {
+      setError('Every column needs a name.')
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      await createTable({ name: trimmed, columns: cleaned })
+      onClose()
+    } catch (e) {
+      setError(friendlyError(e))
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal title="New Table" onClose={onClose} className="db-new-table-modal">
+      <label className="db-field-label" htmlFor="db-new-table-name">
+        Table name
+      </label>
+      <input
+        id="db-new-table-name"
+        className="text-field"
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        placeholder="e.g. contacts"
+        autoFocus
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') void submit()
+        }}
+      />
+
+      <div className="db-columns-editor">
+        <div className="db-columns-head">
+          <span>Column</span>
+          <span>Type</span>
+          <span title="Primary key">PK</span>
+          <span title="Required">Req</span>
+          <span title="Unique">Uniq</span>
+          <span title="Auto-increment">Auto</span>
+          <span />
+        </div>
+        {columns.map((col) => (
+          <div className="db-column-row" key={col.key}>
+            <input
+              className="text-field"
+              value={col.name}
+              placeholder="column name"
+              onChange={(e) => updateColumn(col.key, { name: e.target.value })}
+            />
+            <select
+              className="db-select"
+              value={col.type}
+              onChange={(e) =>
+                updateColumn(col.key, {
+                  type: e.target.value as DatabaseColumnType,
+                  autoIncrement:
+                    e.target.value === 'integer' && col.primaryKey ? col.autoIncrement : false
+                })
+              }
+            >
+              {DATABASE_COLUMN_TYPES.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
+            <input
+              type="checkbox"
+              checked={col.primaryKey}
+              title="Primary key"
+              onChange={(e) => {
+                const primaryKey = e.target.checked
+                updateColumn(col.key, {
+                  primaryKey,
+                  autoIncrement: primaryKey ? col.autoIncrement : false,
+                  notNull: primaryKey ? true : col.notNull
+                })
+              }}
+            />
+            <input
+              type="checkbox"
+              checked={col.primaryKey || col.notNull}
+              disabled={col.primaryKey}
+              title="Required"
+              onChange={(e) => updateColumn(col.key, { notNull: e.target.checked })}
+            />
+            <input
+              type="checkbox"
+              checked={col.unique}
+              title="Unique"
+              onChange={(e) => updateColumn(col.key, { unique: e.target.checked })}
+            />
+            <input
+              type="checkbox"
+              checked={col.autoIncrement}
+              disabled={!col.primaryKey || col.type !== 'integer'}
+              title="Auto-increment (Integer primary key)"
+              onChange={(e) => updateColumn(col.key, { autoIncrement: e.target.checked })}
+            />
+            <button
+              className="icon-btn small"
+              title="Remove column"
+              disabled={columns.length <= 1}
+              onClick={() => removeColumn(col.key)}
+            >
+              <MdiIcon path={mdiTrashCanOutline} size={14} />
+            </button>
+          </div>
+        ))}
+        <button className="btn small db-add-column-btn" onClick={addColumn}>
+          <MdiIcon path={mdiPlus} size={14} /> Add column
+        </button>
+      </div>
+
+      {error && <p className="form-error">{error}</p>}
+      <div className="modal-actions">
+        <button className="btn" onClick={onClose}>
+          Cancel
+        </button>
+        <button className="btn primary" onClick={() => void submit()} disabled={busy}>
+          Create table
+        </button>
+      </div>
+    </Modal>
+  )
+}

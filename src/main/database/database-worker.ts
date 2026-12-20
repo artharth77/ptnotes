@@ -1,0 +1,30 @@
+import { executeDatabaseOp } from './executor'
+import type { DatabaseExecRequest, DatabaseExecResult } from './protocol'
+
+/**
+ * Electron utility-process entry for project SQLite operations. Every request
+ * opens the database, configures it (DELETE journal, foreign keys, busy
+ * timeout), installs the SQL authorizer, runs, and closes it again.
+ */
+
+const parentPort = process.parentPort
+
+if (parentPort) {
+  parentPort.on('message', (event) => {
+    const msg = event.data as DatabaseExecRequest | undefined
+    if (!msg || typeof msg !== 'object' || msg.type !== 'exec') return
+    let reply: DatabaseExecResult
+    try {
+      const data = executeDatabaseOp(msg.dbPath, msg.op)
+      reply = { type: 'result', reqId: msg.reqId, ok: true, data }
+    } catch (err) {
+      reply = {
+        type: 'result',
+        reqId: msg.reqId,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err)
+      }
+    }
+    parentPort.postMessage(reply)
+  })
+}

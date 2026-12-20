@@ -12088,3 +12088,501 @@ li.activity-item:hover {
 .job-notification-body .markdown-body > :last-child {
   margin-bottom: 0;
 }
+
+/* ---------- Data (project databases) ---------- */
+
+.db-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.db-panel-header {
+  gap: 6px;
+}
+
+.db-select {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
+  padding: 5px 7px;
+  min-width: 0;
+  font-family: inherit;
+}
+
+.db-select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.db-db-select {
+  flex: 1;
+  font-weight: 600;
+}
+
+.db-panel-error {
+  margin: 0 10px 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  overflow-wrap: anywhere;
+}
+
+.db-panel-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.db-panel-empty p {
+  margin: 0;
+}
+
+.db-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.db-section-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.db-section-count {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-faint);
+}
+
+.db-section-empty {
+  padding: 4px 10px 8px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.db-object-item {
+  gap: 8px;
+  color: var(--text-dim);
+}
+
+.db-object-item .note-item-title {
+  color: var(--text);
+  font-size: 13px;
+}
+
+.db-object-item.active {
+  color: var(--accent);
+}
+
+.db-object-item.active .note-item-title {
+  color: var(--accent);
+}
+
+.db-object-cols {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.db-workspace {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.db-workspace-empty {
+  align-items: center;
+  justify-content: center;
+}
+
+.db-workspace-empty .empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.db-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elev);
+  flex-shrink: 0;
+}
+
+.db-header-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text-dim);
+}
+
+.db-header-title h2 {
+  margin: 0;
+  font-size: 15px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-badge {
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.db-badge.view {
+  background: var(--bg-hover);
+  color: var(--text-dim);
+}
+
+.db-header-meta {
+  font-size: 12px;
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.db-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.db-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.db-search-wrap {
+  flex: 0 1 300px;
+  max-width: 300px;
+}
+
+.db-search-icon {
+  position: absolute;
+  left: 7px;
+  display: flex;
+  color: var(--text-faint);
+  pointer-events: none;
+}
+
+.db-search {
+  padding-left: 26px;
+}
+
+.db-toolbar-spacer {
+  flex: 1;
+}
+
+.db-query-error {
+  color: var(--danger);
+  font-size: 12px;
+  margin-right: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-row-summary,
+.db-page-info {
+  font-size: 12px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.db-grid-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  position: relative;
+}
+
+.db-grid {
+  border-collapse: separate;
+  border-spacing: 0;
+  min-width: 100%;
+  font-size: 12.5px;
+}
+
+.db-grid th,
+.db-grid td {
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  padding: 0;
+  text-align: left;
+}
+
+.db-grid thead th {
+  position: sticky;
+  z-index: 2;
+  background: var(--bg-elev);
+}
+
+.db-grid thead tr:first-child th {
+  top: 0;
+  z-index: 3;
+  height: 34px;
+  box-sizing: border-box;
+}
+
+.db-grid thead tr.db-filter-row th {
+  top: 34px;
+  padding: 4px 5px;
+  background: var(--bg);
+}
+
+.db-th-btn {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-width: 120px;
+  padding: 7px 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.db-th-btn:hover,
+.db-th-btn.active {
+  color: var(--accent);
+}
+
+.db-th-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.db-pk-mark {
+  font-size: 9px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  letter-spacing: 0.03em;
+}
+
+.db-col-filter {
+  width: 100%;
+  min-width: 108px;
+  box-sizing: border-box;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-elev);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.db-col-filter:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.db-grid tbody tr:hover td {
+  background: var(--bg-hover);
+}
+
+.db-grid td.db-cell {
+  padding: 6px 10px;
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-null {
+  color: var(--text-faint);
+  font-style: italic;
+}
+
+.db-blob {
+  color: var(--text-dim);
+  font-style: italic;
+}
+
+.db-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.db-bool {
+  color: var(--text-dim);
+}
+
+.db-grid-message {
+  padding: 26px 12px !important;
+  text-align: center !important;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+
+.db-grid-error {
+  color: var(--danger);
+}
+
+.db-empty-add {
+  margin-left: 10px;
+}
+
+.db-grid-loading-overlay {
+  padding: 8px;
+  text-align: center;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+/* Data dialogs */
+
+.modal.db-new-table-modal {
+  width: 720px;
+  max-width: calc(100vw - 40px);
+}
+
+.modal.db-row-modal {
+  width: 520px;
+  max-width: calc(100vw - 40px);
+}
+
+.db-field-label {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+.db-columns-editor {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.db-columns-head,
+.db-column-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) 120px 26px 30px 34px 34px 28px;
+  gap: 6px;
+  align-items: center;
+}
+
+.db-columns-head {
+  font-size: 11px;
+  color: var(--text-faint);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  text-align: center;
+}
+
+.db-columns-head span:first-child,
+.db-columns-head span:nth-child(2) {
+  text-align: left;
+}
+
+.db-column-row .text-field,
+.db-column-row .db-select {
+  padding: 5px 7px;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  font-size: 12.5px;
+}
+
+.db-column-row input[type='checkbox'] {
+  justify-self: center;
+  margin: 0;
+}
+
+.db-add-column-btn {
+  align-self: flex-start;
+  margin-top: 4px;
+}
+
+.db-row-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 55vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.db-row-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.db-row-field-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.db-row-field-type {
+  margin-left: 6px;
+  font-size: 10px;
+  font-weight: 400;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-faint);
+}
+
+.db-required {
+  color: var(--danger);
+}
+
+.db-textarea {
+  min-height: 64px;
+  resize: vertical;
+  font-family: inherit;
+}
+
+.db-hint {
+  margin: 10px 0 0;
+  font-size: 11.5px;
+  color: var(--text-faint);
+}

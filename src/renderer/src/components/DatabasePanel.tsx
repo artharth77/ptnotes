@@ -1,0 +1,260 @@
+import { useEffect, useState } from 'react'
+import {
+  mdiDatabase,
+  mdiPencilOutline,
+  mdiPlus,
+  mdiRefresh,
+  mdiTable,
+  mdiTableEye,
+  mdiTrashCanOutline
+} from '@mdi/js'
+import { useAppStore } from '../store/useAppStore'
+import { useDatabaseStore } from '../store/useDatabaseStore'
+import { friendlyError } from '../errors'
+import { ConfirmModal, PromptModal } from './Modal'
+import { MdiIcon } from './MdiIcon'
+import { NewTableModal } from './DatabaseNewTableModal'
+
+export function DatabasePanel(): React.JSX.Element {
+  const activeProject = useAppStore((s) => s.activeProject)
+  const databases = useDatabaseStore((s) => s.databases)
+  const activeDbId = useDatabaseStore((s) => s.activeDbId)
+  const schema = useDatabaseStore((s) => s.schema)
+  const activeObject = useDatabaseStore((s) => s.activeObject)
+  const loadingDatabases = useDatabaseStore((s) => s.loadingDatabases)
+  const loadingSchema = useDatabaseStore((s) => s.loadingSchema)
+  const error = useDatabaseStore((s) => s.error)
+  const selectDatabase = useDatabaseStore((s) => s.selectDatabase)
+  const refreshDatabases = useDatabaseStore((s) => s.refreshDatabases)
+  const selectObject = useDatabaseStore((s) => s.selectObject)
+  const createDatabase = useDatabaseStore((s) => s.createDatabase)
+  const renameDatabase = useDatabaseStore((s) => s.renameDatabase)
+  const deleteDatabase = useDatabaseStore((s) => s.deleteDatabase)
+
+  const [createOpen, setCreateOpen] = useState(false)
+  const [createError, setCreateError] = useState('')
+  const [renameOpen, setRenameOpen] = useState(false)
+  const [renameError, setRenameError] = useState('')
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [newTableOpen, setNewTableOpen] = useState(false)
+  const [actionError, setActionError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    if (activeProject) void useDatabaseStore.getState().loadProject(activeProject)
+  }, [activeProject])
+
+  async function handleCreate(value: string): Promise<void> {
+    if (busy) return
+    setBusy(true)
+    setActionError('')
+    try {
+      await createDatabase(value)
+      setCreateError('')
+      setCreateOpen(false)
+    } catch (e) {
+      setCreateError(friendlyError(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleRename(value: string): Promise<void> {
+    if (!activeDbId || busy) return
+    setBusy(true)
+    setActionError('')
+    try {
+      await renameDatabase(activeDbId, value)
+      setRenameError('')
+      setRenameOpen(false)
+    } catch (e) {
+      setRenameError(friendlyError(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleDelete(): Promise<void> {
+    if (!activeDbId || busy) return
+    setBusy(true)
+    try {
+      await deleteDatabase(activeDbId)
+      setDeleteOpen(false)
+      setActionError('')
+    } catch (e) {
+      setDeleteOpen(false)
+      setActionError(friendlyError(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="note-list db-panel">
+      <div className="list-header db-panel-header">
+        <select
+          className="db-select db-db-select"
+          value={activeDbId ?? ''}
+          title="Active database"
+          disabled={databases.length === 0}
+          onChange={(e) => void selectDatabase(e.target.value || null)}
+        >
+          {databases.length === 0 && <option value="">No databases</option>}
+          {databases.map((db) => (
+            <option key={db.id} value={db.id}>
+              {db.name}
+            </option>
+          ))}
+        </select>
+        <div className="note-header-actions">
+          <button
+            className="icon-btn"
+            title="New database"
+            onClick={() => {
+              setCreateError('')
+              setCreateOpen(true)
+            }}
+          >
+            <MdiIcon path={mdiPlus} size={16} />
+          </button>
+          <button
+            className="icon-btn"
+            title="Rename database"
+            disabled={!activeDbId}
+            onClick={() => {
+              setRenameError('')
+              setRenameOpen(true)
+            }}
+          >
+            <MdiIcon path={mdiPencilOutline} size={15} />
+          </button>
+          <button
+            className="icon-btn danger"
+            title="Delete database"
+            disabled={!activeDbId}
+            onClick={() => setDeleteOpen(true)}
+          >
+            <MdiIcon path={mdiTrashCanOutline} size={15} />
+          </button>
+          <button
+            className="icon-btn"
+            title="Refresh databases"
+            onClick={() => void refreshDatabases()}
+          >
+            <MdiIcon path={mdiRefresh} size={15} />
+          </button>
+        </div>
+      </div>
+
+      {(actionError || error) && <div className="db-panel-error">{actionError || error}</div>}
+
+      <div className="list-scroll db-objects-scroll">
+        {!activeDbId ? (
+          <div className="list-empty db-panel-empty">
+            {loadingDatabases ? (
+              'Loading…'
+            ) : (
+              <>
+                <p>No databases yet.</p>
+                <button
+                  className="btn primary small"
+                  onClick={() => {
+                    setCreateError('')
+                    setCreateOpen(true)
+                  }}
+                >
+                  <MdiIcon path={mdiDatabase} size={14} /> New Database
+                </button>
+              </>
+            )}
+          </div>
+        ) : loadingSchema ? (
+          <div className="list-empty">Loading tables…</div>
+        ) : schema ? (
+          <>
+            <div className="db-section-head">
+              <span>Tables</span>
+              <span className="db-section-actions">
+                <span className="db-section-count">{schema.tables.length}</span>
+                <button
+                  className="icon-btn small"
+                  title="New table"
+                  onClick={() => setNewTableOpen(true)}
+                >
+                  <MdiIcon path={mdiPlus} size={14} />
+                </button>
+              </span>
+            </div>
+            {schema.tables.length === 0 && <div className="db-section-empty">No tables</div>}
+            {schema.tables.map((obj) => (
+              <div
+                key={obj.name}
+                className={`note-item db-object-item ${activeObject === obj.name ? 'active' : ''}`}
+                onClick={() => void selectObject(obj.name)}
+                title={`${obj.columns.length} column${obj.columns.length === 1 ? '' : 's'}`}
+              >
+                <MdiIcon path={mdiTable} size={15} />
+                <span className="note-item-title">{obj.name}</span>
+                <span className="db-object-cols">{obj.columns.length}</span>
+              </div>
+            ))}
+            {schema.views.length > 0 && (
+              <>
+                <div className="db-section-head">
+                  <span>Views</span>
+                  <span className="db-section-count">{schema.views.length}</span>
+                </div>
+                {schema.views.map((obj) => (
+                  <div
+                    key={obj.name}
+                    className={`note-item db-object-item ${activeObject === obj.name ? 'active' : ''}`}
+                    onClick={() => void selectObject(obj.name)}
+                    title="Read-only view"
+                  >
+                    <MdiIcon path={mdiTableEye} size={15} />
+                    <span className="note-item-title">{obj.name}</span>
+                    <span className="db-object-cols">{obj.columns.length}</span>
+                  </div>
+                ))}
+              </>
+            )}
+          </>
+        ) : (
+          <div className="list-empty">Select a database</div>
+        )}
+      </div>
+
+      {createOpen && (
+        <PromptModal
+          title="New Database"
+          placeholder="Database name"
+          submitLabel="Create"
+          error={createError}
+          onClose={() => setCreateOpen(false)}
+          onSubmit={(value) => void handleCreate(value)}
+        />
+      )}
+      {renameOpen && activeDbId && (
+        <PromptModal
+          title="Rename Database"
+          placeholder="Database name"
+          initialValue={activeDbId}
+          submitLabel="Rename"
+          error={renameError}
+          onClose={() => setRenameOpen(false)}
+          onSubmit={(value) => void handleRename(value)}
+        />
+      )}
+      {deleteOpen && activeDbId && (
+        <ConfirmModal
+          title="Delete Database"
+          message={`Delete the database "${activeDbId}" and all of its tables? This cannot be undone.`}
+          confirmLabel="Delete"
+          onClose={() => setDeleteOpen(false)}
+          onConfirm={() => void handleDelete()}
+        />
+      )}
+      {newTableOpen && <NewTableModal onClose={() => setNewTableOpen(false)} />}
+    </div>
+  )
+}

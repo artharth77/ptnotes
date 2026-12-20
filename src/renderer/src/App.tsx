@@ -11,7 +11,8 @@ import {
   mdiChartTimeline,
   mdiNotebookOutline,
   mdiViewDashboardOutline,
-  mdiCalendarMonth
+  mdiCalendarMonth,
+  mdiDatabase
 } from '@mdi/js'
 import { NoteList } from './components/NoteList'
 import { NewNoteModal } from './components/NewNoteModal'
@@ -20,6 +21,8 @@ import { KanbanBoard } from './components/KanbanBoard'
 import { KanbanCardModal } from './components/KanbanCardModal'
 import { PlannerPanel } from './components/PlannerPanel'
 import { PlannerEditor } from './components/PlannerEditor'
+import { DatabasePanel } from './components/DatabasePanel'
+import { DatabaseWorkspace } from './components/DatabaseWorkspace'
 import { MarkdownEditor } from './components/MarkdownEditor'
 import { runEditorSelectAll } from './editor/selectAll'
 import { FileTreePanel, FileListPanel } from './components/FileExplorer'
@@ -138,6 +141,7 @@ function VTabs({
     { id: 'notes', icon: mdiNotebookOutline, title: 'Notes' },
     { id: 'kanban', icon: mdiBulletinBoard, title: 'Kanban' },
     { id: 'planner', icon: mdiChartTimeline, title: 'Planner' },
+    { id: 'database', icon: mdiDatabase, title: 'Data' },
     { id: 'files', icon: tab === 'files' ? mdiFolderOpenOutline : mdiFolderOutline, title: 'Files' }
   ]
 
@@ -889,6 +893,8 @@ function App(): React.JSX.Element {
                   <KanbanPanel />
                 ) : tab === 'planner' ? (
                   <PlannerPanel />
+                ) : tab === 'database' ? (
+                  <DatabasePanel />
                 ) : tab === 'files' ? (
                   <FileTreePanel />
                 ) : (
@@ -909,6 +915,8 @@ function App(): React.JSX.Element {
           <main className="main-area">
             {tab === 'dashboard' ? (
               <DashboardPage />
+            ) : tab === 'database' ? (
+              <DatabaseWorkspace />
             ) : tab === 'files' ? (
               <FileListPanel key={activeProject} />
             ) : tab === 'planner' ? (
