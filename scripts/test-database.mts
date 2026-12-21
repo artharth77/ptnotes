@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 import {
+  DATABASE_MAX_BACKUPS,
+  buildBlobReadSql,
   buildCreateTableSql,
   buildCreateViewSql,
   buildDataQuery,
@@ -20,8 +22,10 @@ import {
   normalizeSqlStatement,
   parseBooleanDefaultValue,
   parseBooleanFilterInput,
+  parseDatabaseBackupFilename,
   quoteIdent,
   rowKeyUsesRowid,
+  validateDatabaseBackupFilename,
   validateDatabaseId,
   validateDatabaseIdentifier
 } from '../src/shared/database'
@@ -43,6 +47,57 @@ assert.equal(quoteIdent('a"b'), '"a""b"')
 assert.equal(validateDatabaseIdentifier('  my table  '), 'my table')
 assert.throws(() => validateDatabaseIdentifier(''))
 assert.throws(() => validateDatabaseIdentifier('sqlite_master'))
+
+assert.equal(
+  validateDatabaseBackupFilename('2026-12-21T10-00-00-000Z-sql.db'),
+  '2026-12-21T10-00-00-000Z-sql.db'
+)
+assert.throws(() => validateDatabaseBackupFilename('../evil.db'), /Invalid backup filename/)
+assert.throws(() => validateDatabaseBackupFilename('notes.txt'), /Invalid backup filename/)
+assert.deepEqual(parseDatabaseBackupFilename('2026-12-21T10-00-00-000Z-sql.db'), {
+  label: 'sql',
+  createdAt: Date.parse('2026-12-21T10:00:00.000Z')
+})
+assert.deepEqual(parseDatabaseBackupFilename('legacy.db'), { label: 'legacy', createdAt: null })
+
+// BLOB read SQL addresses the row by primary key and validates the column.
+const blobObject = {
+  name: 'contacts',
+  kind: 'table' as const,
+  editable: true,
+  withoutRowid: false,
+  primaryKey: ['id'],
+  rowidName: null,
+  columns: [
+    {
+      name: 'id',
+      type: 'INTEGER',
+      logicalType: 'integer' as const,
+      notNull: false,
+      defaultValue: null,
+      primaryKey: true,
+      primaryKeyOrder: 1,
+      autoIncrement: true,
+      unique: false
+    },
+    {
+      name: 'photo',
+      type: 'BLOB',
+      logicalType: 'blob' as const,
+      notNull: false,
+      defaultValue: null,
+      primaryKey: false,
+      primaryKeyOrder: 0,
+      autoIncrement: false,
+      unique: false
+    }
+  ]
+}
+assert.deepEqual(buildBlobReadSql(blobObject, 'photo', [7]), {
+  sql: 'SELECT "photo" FROM "contacts" WHERE "id" IS ? LIMIT 1',
+  params: [7]
+})
+assert.throws(() => buildBlobReadSql(blobObject, 'missing', [7]), /Column not found/)
 assert.throws(() => validateDatabaseIdentifier('_ptnotes_forms'))
 assert.equal(validateDatabaseId('main-db'), 'main-db')
 assert.throws(() => validateDatabaseId('../evil'))
@@ -1282,6 +1337,155 @@ try {
   assert.deepEqual(empty, [])
   assert.equal((await store.listDatabases(project)).length, 0)
   assert.equal(existsSync(join(root, project, 'database', '.backups', 'clients')), false)
+
+  // Backups: list, manual snapshot, restore (with reversible pre-restore capture), delete and cap.
+  await store.createDatabase(project, 'Backups DB')
+  const bk = 'backups-db'
+  await store.createTable(project, bk, {
+    name: 'items',
+    columns: [
+      { name: 'id', type: 'integer', primaryKey: true, autoIncrement: true },
+      { name: 'title', type: 'text' }
+    ]
+  })
+  await store.insertRow(project, bk, { object: 'items', values: { title: 'One' } })
+  const manualBackups = await store.createBackup(project, bk)
+  assert.equal(manualBackups[0].label, 'manual')
+  assert.match(manualBackups[0].filename, /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-manual\.db$/)
+  assert.ok(manualBackups[0].size > 0)
+  const stamp = manualBackups[0].filename.slice(0, 24)
+  assert.equal(
+    manualBackups[0].createdAt,
+    Date.parse(
+      stamp.replace(/^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/, '$1T$2:$3:$4.$5Z')
+    )
+  )
+
+  await store.insertRow(project, bk, { object: 'items', values: { title: 'Temp' } })
+  assert.equal((await store.query(project, bk, { object: 'items' })).total, 2)
+  await store.restoreBackup(project, bk, manualBackups[0].filename)
+  assert.equal((await store.query(project, bk, { object: 'items' })).total, 1)
+  const afterRestore = await store.listBackups(project, bk)
+  assert.equal(afterRestore[0].label, 'pre-restore')
+
+  // Restoring the pre-restore capture brings the newer row back.
+  await store.restoreBackup(project, bk, afterRestore[0].filename)
+  assert.equal((await store.query(project, bk, { object: 'items' })).total, 2)
+
+  await assert.rejects(
+    () => store.deleteBackup(project, bk, '../evil.db'),
+    /Invalid backup filename/
+  )
+  await assert.rejects(
+    () => store.deleteBackup(project, bk, 'notes.txt'),
+    /Invalid backup filename/
+  )
+  await assert.rejects(() => store.restoreBackup(project, bk, 'missing.db'), /Backup not found/)
+  const fakeBackup = join(root, project, 'database', '.backups', bk, 'fake.db')
+  await fs.writeFile(fakeBackup, 'not a sqlite file')
+  await assert.rejects(
+    () => store.restoreBackup(project, bk, 'fake.db'),
+    /not a valid database backup/
+  )
+  await fs.rm(fakeBackup)
+
+  const afterDeleteBackup = await store.deleteBackup(project, bk, manualBackups[0].filename)
+  assert.ok(!afterDeleteBackup.some((b) => b.filename === manualBackups[0].filename))
+  for (let i = 0; i < DATABASE_MAX_BACKUPS + 2; i++) {
+    await store.createBackup(project, bk, `cap${i}`)
+  }
+  const cappedBackups = await store.listBackups(project, bk)
+  assert.equal(cappedBackups.length, DATABASE_MAX_BACKUPS)
+  assert.equal(cappedBackups[0].label, `cap${DATABASE_MAX_BACKUPS + 1}`)
+
+  // BLOB previews: images get a data URL, text decodes, binary becomes a hex dump.
+  await store.createTable(project, bk, {
+    name: 'blobs',
+    columns: [
+      { name: 'id', type: 'integer', primaryKey: true, autoIncrement: true },
+      { name: 'data', type: 'blob' },
+      { name: 'label', type: 'text' }
+    ]
+  })
+  const pngHex = '89504e470d0a1a0a0000000d49484452'
+  const textHex = Buffer.from('hello world').toString('hex')
+  const svgHex = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4"/></svg>'
+  ).toString('hex')
+  await store.runSql(project, bk, `INSERT INTO blobs (data) VALUES (x'${pngHex}')`)
+  await store.runSql(project, bk, `INSERT INTO blobs (data) VALUES (x'${textHex}')`)
+  await store.runSql(project, bk, `INSERT INTO blobs (data) VALUES (x'00010203ff')`)
+  await store.runSql(project, bk, `INSERT INTO blobs (data) VALUES (zeroblob(300))`)
+  await store.runSql(project, bk, `INSERT INTO blobs (data) VALUES (x'${svgHex}')`)
+  await store.runSql(project, bk, `INSERT INTO blobs (data) VALUES (NULL)`)
+  await store.runSql(
+    project,
+    bk,
+    `INSERT INTO blobs (data) VALUES (CAST(replace(hex(zeroblob(40000)), '0', 'a') AS BLOB))`
+  )
+  const blobRows = await store.query(project, bk, { object: 'blobs' })
+  assert.equal(blobRows.total, 7)
+  assert.deepEqual(blobRows.rows[0][1], { blobSize: 16 })
+  const readBlob = (index: number, column = 'data'): ReturnType<DatabaseStore['readBlob']> =>
+    store.readBlob(project, bk, { object: 'blobs', column, key: blobRows.rowKeys[index] })
+
+  const pngPreview = await readBlob(0)
+  assert.equal(pngPreview.kind, 'image')
+  assert.equal(pngPreview.mime, 'image/png')
+  assert.equal(pngPreview.size, 16)
+  assert.equal(pngPreview.truncated, false)
+  assert.equal(
+    pngPreview.dataUrl,
+    `data:image/png;base64,${Buffer.from(pngHex, 'hex').toString('base64')}`
+  )
+
+  const textPreview = await readBlob(1)
+  assert.equal(textPreview.kind, 'text')
+  assert.equal(textPreview.mime, 'text/plain')
+  assert.equal(textPreview.text, 'hello world')
+  assert.equal(textPreview.truncated, false)
+
+  const binaryPreview = await readBlob(2)
+  assert.equal(binaryPreview.kind, 'binary')
+  assert.equal(binaryPreview.mime, 'application/octet-stream')
+  assert.match(binaryPreview.text ?? '', /^00000000 {2}00 01 02 03 ff/)
+  assert.match(binaryPreview.text ?? '', /\.{5}$/)
+  assert.equal(binaryPreview.truncated, false)
+
+  const zeroPreview = await readBlob(3)
+  assert.equal(zeroPreview.kind, 'binary')
+  assert.equal(zeroPreview.size, 300)
+  assert.equal(zeroPreview.truncated, true)
+  assert.match(zeroPreview.text ?? '', /… 44 more bytes/)
+
+  const svgPreview = await readBlob(4)
+  assert.equal(svgPreview.kind, 'image')
+  assert.equal(svgPreview.mime, 'image/svg+xml')
+  assert.ok(svgPreview.dataUrl?.startsWith('data:image/svg+xml;base64,'))
+
+  const bigTextPreview = await readBlob(6)
+  assert.equal(bigTextPreview.kind, 'text')
+  assert.equal(bigTextPreview.size, 80000)
+  assert.equal(bigTextPreview.text?.length, 64 * 1024)
+  assert.equal(bigTextPreview.truncated, true)
+
+  await assert.rejects(() => readBlob(5), /not binary data/)
+  await assert.rejects(() => readBlob(0, 'missing'), /Column not found/)
+  await assert.rejects(
+    () => store.readBlob(project, bk, { object: 'blobs', column: 'data', key: [99] }),
+    /Row not found/
+  )
+  await assert.rejects(
+    () => store.readBlob(project, bk, { object: 'missing', column: 'data', key: [1] }),
+    /not found/
+  )
+  // Non-binary column values are rejected without leaking through the previewer.
+  const labelKey = blobRows.rowKeys[1]
+  await store.runSql(project, bk, "UPDATE blobs SET label = 'x' WHERE id = 2")
+  await assert.rejects(
+    () => store.readBlob(project, bk, { object: 'blobs', column: 'label', key: labelKey }),
+    /not binary data/
+  )
 
   // Invalid ids never escape the database folder.
   await assert.rejects(() => store.schema(project, '../evil'), /Invalid database id/)

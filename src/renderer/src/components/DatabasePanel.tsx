@@ -4,6 +4,7 @@ import {
   mdiContentSaveOutline,
   mdiDatabase,
   mdiFormSelect,
+  mdiHistory,
   mdiPencilOutline,
   mdiPlus,
   mdiRefresh,
@@ -19,6 +20,7 @@ import { MdiIcon } from './MdiIcon'
 import { NewTableModal } from './DatabaseNewTableModal'
 import { ViewModal } from './DatabaseViewModal'
 import { FormModal } from './DatabaseFormModal'
+import { DatabaseBackupsModal } from './DatabaseBackupsModal'
 
 export function DatabasePanel(): React.JSX.Element {
   const activeProject = useAppStore((s) => s.activeProject)
@@ -52,6 +54,7 @@ export function DatabasePanel(): React.JSX.Element {
   const [newTableOpen, setNewTableOpen] = useState(false)
   const [newViewOpen, setNewViewOpen] = useState(false)
   const [newFormOpen, setNewFormOpen] = useState(false)
+  const [backupsOpen, setBackupsOpen] = useState(false)
   const [actionError, setActionError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -150,6 +153,14 @@ export function DatabasePanel(): React.JSX.Element {
             onClick={() => setDeleteOpen(true)}
           >
             <MdiIcon path={mdiTrashCanOutline} size={15} />
+          </button>
+          <button
+            className="icon-btn"
+            title="Backups"
+            disabled={!activeDbId}
+            onClick={() => setBackupsOpen(true)}
+          >
+            <MdiIcon path={mdiHistory} size={15} />
           </button>
           <button
             className="icon-btn"
@@ -328,6 +339,7 @@ export function DatabasePanel(): React.JSX.Element {
       {newTableOpen && <NewTableModal onClose={() => setNewTableOpen(false)} />}
       {newViewOpen && <ViewModal onClose={() => setNewViewOpen(false)} />}
       {newFormOpen && <FormModal onClose={() => setNewFormOpen(false)} />}
+      {backupsOpen && activeDbId && <DatabaseBackupsModal onClose={() => setBackupsOpen(false)} />}
     </div>
   )
 }

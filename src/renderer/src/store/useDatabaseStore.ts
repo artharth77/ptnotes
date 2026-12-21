@@ -57,6 +57,7 @@ export interface DatabaseState {
   loadProject: (project: string) => Promise<void>
   refreshDatabases: () => Promise<void>
   refreshAfterExternalWrite: () => Promise<void>
+  restoreBackup: (filename: string) => Promise<void>
   selectDatabase: (id: string | null) => Promise<void>
   refreshSchema: () => Promise<void>
   refreshSavedQueries: () => Promise<void>
@@ -69,7 +70,7 @@ export interface DatabaseState {
   newQuery: () => void
   loadSavedQuery: (id: string) => void
   setSqlText: (value: string) => void
-  runSql: () => Promise<void>
+  runSql: (sqlOverride?: string) => Promise<void>
   saveQuery: (input: DatabaseSaveQueryInput) => Promise<void>
   deleteQuery: (id: string) => Promise<void>
   saveView: (input: DatabaseSaveViewInput) => Promise<void>
@@ -230,6 +231,18 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
     if (get().project !== project || get().activeDbId !== activeDbId) return
     await Promise.all([get().refreshForms(), get().refreshSavedQueries()])
     if (get().activeObject) await get().refreshQuery()
+  },
+
+  async restoreBackup(filename) {
+    const { project, activeDbId } = get()
+    if (!project || !activeDbId) return
+    const databases = await window.ptnotes.database.restoreBackup(project, activeDbId, filename)
+    if (get().project !== project || get().activeDbId !== activeDbId) return
+    set({ databases })
+    const nextId = databases.some((d) => d.id === activeDbId)
+      ? activeDbId
+      : (databases[0]?.id ?? null)
+    await get().selectDatabase(nextId)
   },
 
   async selectDatabase(id) {
@@ -442,17 +455,18 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
     set({ sqlText: value })
   },
 
-  async runSql() {
+  async runSql(sqlOverride) {
     const { project, activeDbId, sqlText, sqlRunning } = get()
     if (!project || !activeDbId || sqlRunning) return
-    if (!sqlText.trim()) {
+    const statement = sqlOverride?.trim() ? sqlOverride : sqlText
+    if (!statement.trim()) {
       set({ sqlError: 'Enter a SQL statement.' })
       return
     }
     const seq = ++sqlSeq
     set({ sqlRunning: true, sqlError: null, sqlResult: null })
     try {
-      const result = await window.ptnotes.database.runSql(project, activeDbId, sqlText)
+      const result = await window.ptnotes.database.runSql(project, activeDbId, statement)
       if (seq !== sqlSeq || get().project !== project || get().activeDbId !== activeDbId) return
       set({ sqlResult: result, sqlRunning: false })
       if (result.hasWrite) {

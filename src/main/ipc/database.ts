@@ -2,6 +2,7 @@ import { rpc, type InvokeCtx } from '../rpc/registry'
 import type { DatabaseStore } from '../database/store'
 import type {
   DatabaseAlterTableInput,
+  DatabaseBlobReadInput,
   DatabaseCreateTableInput,
   DatabaseDeleteRowInput,
   DatabaseInsertRowInput,
@@ -67,6 +68,29 @@ export function registerDatabaseIpc(store: DatabaseStore): void {
   )
   rpc.handle('database:runSql', async (_e: InvokeCtx, project: string, id: string, sql: string) =>
     store.runSql(project, id, sql)
+  )
+  rpc.handle('database:listBackups', async (_e: InvokeCtx, project: string, id: string) =>
+    store.listBackups(project, id)
+  )
+  rpc.handle(
+    'database:createBackup',
+    async (_e: InvokeCtx, project: string, id: string, label?: string) =>
+      store.createBackup(project, id, label)
+  )
+  rpc.handle(
+    'database:deleteBackup',
+    async (_e: InvokeCtx, project: string, id: string, filename: string) =>
+      store.deleteBackup(project, id, filename)
+  )
+  rpc.handle(
+    'database:restoreBackup',
+    async (_e: InvokeCtx, project: string, id: string, filename: string) =>
+      store.restoreBackup(project, id, filename)
+  )
+  rpc.handle(
+    'database:readBlob',
+    async (_e: InvokeCtx, project: string, id: string, input: DatabaseBlobReadInput) =>
+      store.readBlob(project, id, input)
   )
   rpc.handle('database:listQueries', async (_e: InvokeCtx, project: string, id: string) =>
     store.listQueries(project, id)

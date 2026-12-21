@@ -66,6 +66,31 @@ export interface DatabaseBlobCell {
 
 export type DatabaseCell = string | number | null | DatabaseBlobCell
 
+export interface DatabaseBlobReadInput {
+  object: string
+  column: string
+  key: DatabaseSqlParam[]
+}
+
+export interface DatabaseBlobPreview {
+  column: string
+  size: number
+  kind: 'image' | 'text' | 'binary'
+  mime: string | null
+  dataUrl?: string
+  text?: string
+  truncated: boolean
+}
+
+export interface DatabaseBackup {
+  filename: string
+  label: string
+  size: number
+  createdAt: number
+}
+
+export const DATABASE_MAX_BACKUPS = 10
+
 export type DatabaseFilterOp =
   | 'eq'
   | 'ne'
@@ -236,6 +261,40 @@ export function validateDatabaseIdentifier(name: string, kind = 'Name'): string 
     throw new Error(`${kind} uses a reserved prefix (sqlite_ or _ptnotes_).`)
   }
   return clean
+}
+
+export function validateDatabaseBackupFilename(filename: string): string {
+  const clean = String(filename ?? '').trim()
+  if (
+    !clean ||
+    clean.length > 160 ||
+    clean === '.' ||
+    clean === '..' ||
+    clean.startsWith('.') ||
+    clean.includes('/') ||
+    clean.includes('\\') ||
+    hasControlChars(clean) ||
+    !clean.toLowerCase().endsWith('.db')
+  ) {
+    throw new Error('Invalid backup filename.')
+  }
+  return clean
+}
+
+const BACKUP_NAME_PATTERN = /^(\d{4}-\d{2}-\d{2}T\d{2})-(\d{2})-(\d{2})-(\d{3})Z(?:-(.*))?$/
+
+export function parseDatabaseBackupFilename(filename: string): {
+  label: string
+  createdAt: number | null
+} {
+  const base = String(filename ?? '').replace(/\.db$/i, '')
+  const match = base.match(BACKUP_NAME_PATTERN)
+  if (!match) return { label: base || 'backup', createdAt: null }
+  const time = Date.parse(`${match[1]}:${match[2]}:${match[3]}.${match[4]}Z`)
+  return {
+    label: match[5] || 'backup',
+    createdAt: Number.isFinite(time) ? time : null
+  }
 }
 
 export function quoteIdent(name: string): string {
@@ -980,6 +1039,20 @@ export function buildDeleteRowSql(
   return {
     sql: `DELETE FROM ${quoteIdent(object.name)} WHERE ${where.clause}`,
     params: where.params
+  }
+}
+
+export function buildBlobReadSql(
+  object: DatabaseObject,
+  column: string,
+  key: DatabaseSqlParam[]
+): { sql: string; params: DatabaseSqlParam[] } {
+  const col = object.columns.find((c) => c.name === column)
+  if (!col) throw new Error(`Column not found: ${column}`)
+  const where = buildRowKeyWhere(object, key)
+  return {
+    sql: `SELECT ${quoteIdent(col.name)} FROM ${quoteIdent(object.name)} WHERE ${where.clause} LIMIT 1`,
+    params: [...where.params]
   }
 }
 

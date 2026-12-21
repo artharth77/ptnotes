@@ -28,6 +28,7 @@ import { RowModal, type RowEditTarget } from './DatabaseRowModal'
 import { DatabaseSqlConsole } from './DatabaseSqlConsole'
 import { ViewModal } from './DatabaseViewModal'
 import { FormRunner } from './DatabaseFormRunner'
+import { DatabaseBlobModal } from './DatabaseBlobModal'
 
 function cellDisplay(
   cell: DatabaseCell,
@@ -48,12 +49,14 @@ function Grid({
   object,
   onAddRow,
   onEditRow,
-  onDeleteRow
+  onDeleteRow,
+  onPreviewBlob
 }: {
   object: DatabaseObject
   onAddRow: () => void
   onEditRow: (cells: DatabaseCell[], rowKey: DatabaseSqlParam[]) => void
   onDeleteRow: (rowKey: DatabaseSqlParam[]) => void
+  onPreviewBlob: (column: string, rowKey: DatabaseSqlParam[]) => void
 }): React.JSX.Element {
   const result = useDatabaseStore((s) => s.result)
   const search = useDatabaseStore((s) => s.search)
@@ -231,13 +234,20 @@ function Grid({
                     {object.columns.map((col, colIndex) => {
                       const cell = row[colIndex] ?? null
                       const { text, className } = cellDisplay(cell, col)
+                      const previewable =
+                        typeof cell === 'object' && cell !== null && rowKey.length > 0
                       return (
                         <td
                           key={col.name}
-                          className={className}
-                          title={text}
+                          className={`${className}${previewable ? ' db-blob-clickable' : ''}`}
+                          title={previewable ? `${text} — click to preview` : text}
+                          onClick={previewable ? () => onPreviewBlob(col.name, rowKey) : undefined}
                           onDoubleClick={
-                            editable && rowKey.length > 0 ? () => onEditRow(row, rowKey) : undefined
+                            previewable
+                              ? (e) => e.stopPropagation()
+                              : editable && rowKey.length > 0
+                                ? () => onEditRow(row, rowKey)
+                                : undefined
                           }
                         >
                           {text}
@@ -301,6 +311,10 @@ export function DatabaseWorkspace(): React.JSX.Element {
   const [editViewOpen, setEditViewOpen] = useState(false)
   const [deleteTableOpen, setDeleteTableOpen] = useState(false)
   const [deleteViewOpen, setDeleteViewOpen] = useState(false)
+  const [blobTarget, setBlobTarget] = useState<{
+    column: string
+    rowKey: DatabaseSqlParam[]
+  } | null>(null)
   const [actionError, setActionError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -512,7 +526,17 @@ export function DatabaseWorkspace(): React.JSX.Element {
         onAddRow={() => setAddRowOpen(true)}
         onEditRow={(cells, rowKey) => setEditTarget({ cells, rowKey })}
         onDeleteRow={(rowKey) => setDeleteRowKey(rowKey)}
+        onPreviewBlob={(column, rowKey) => setBlobTarget({ column, rowKey })}
       />
+      {blobTarget && (
+        <DatabaseBlobModal
+          key={`${object.name}:${blobTarget.column}:${JSON.stringify(blobTarget.rowKey)}`}
+          object={object.name}
+          column={blobTarget.column}
+          rowKey={blobTarget.rowKey}
+          onClose={() => setBlobTarget(null)}
+        />
+      )}
       {addRowOpen && <RowModal object={object} onClose={() => setAddRowOpen(false)} />}
       {editTarget && (
         <RowModal

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { mdiContentSaveOutline, mdiConsole, mdiPlay, mdiPlus, mdiTrashCanOutline } from '@mdi/js'
 import type { DatabaseCell } from '@shared/database'
 import { useDatabaseStore } from '../store/useDatabaseStore'
@@ -38,8 +38,19 @@ export function DatabaseSqlConsole(): React.JSX.Element {
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState('')
+  const [quickSaveError, setQuickSaveError] = useState('')
+  const editorRef = useRef<HTMLTextAreaElement>(null)
 
   const dbMeta = databases.find((d) => d.id === activeDbId) ?? null
+
+  function runFromEditor(): void {
+    const el = editorRef.current
+    const selected =
+      el && el.selectionEnd > el.selectionStart
+        ? el.value.slice(el.selectionStart, el.selectionEnd)
+        : undefined
+    void runSql(selected)
+  }
 
   async function handleSave(name: string): Promise<void> {
     if (saving) return
@@ -54,6 +65,24 @@ export function DatabaseSqlConsole(): React.JSX.Element {
       setSaveOpen(false)
     } catch (e) {
       setSaveError(friendlyError(e))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function quickSave(): Promise<void> {
+    if (!sqlText.trim() || sqlRunning || saving) return
+    if (!sqlLoadedQueryId || !sqlLoadedQueryName) {
+      setSaveError('')
+      setSaveOpen(true)
+      return
+    }
+    setSaving(true)
+    setQuickSaveError('')
+    try {
+      await saveQuery({ id: sqlLoadedQueryId, name: sqlLoadedQueryName, sql: sqlText })
+    } catch (e) {
+      setQuickSaveError(friendlyError(e))
     } finally {
       setSaving(false)
     }
@@ -127,13 +156,15 @@ export function DatabaseSqlConsole(): React.JSX.Element {
           >
             <MdiIcon path={mdiContentSaveOutline} size={14} /> Save query
           </button>
-          <button className="btn primary small" disabled={sqlRunning} onClick={() => void runSql()}>
+          <button className="btn primary small" disabled={sqlRunning} onClick={runFromEditor}>
             <MdiIcon path={mdiPlay} size={14} /> {sqlRunning ? 'Running…' : 'Run'}
           </button>
         </div>
       </div>
 
-      {deleteError && <div className="db-action-error">{deleteError}</div>}
+      {(deleteError || quickSaveError) && (
+        <div className="db-action-error">{deleteError || quickSaveError}</div>
+      )}
 
       <div className="db-console-editor-wrap">
         <div className="db-console-bar">
@@ -157,9 +188,12 @@ export function DatabaseSqlConsole(): React.JSX.Element {
           <span className="db-console-hint">
             One statement at a time · writes save a backup automatically
           </span>
-          <span className="db-console-shortcut">⌘/Ctrl+Enter to run</span>
+          <span className="db-console-shortcut">
+            ⌘/Ctrl+Enter run selection/all · ⌘/Ctrl+S save
+          </span>
         </div>
         <textarea
+          ref={editorRef}
           className="db-sql-editor"
           value={sqlText}
           spellCheck={false}
@@ -170,7 +204,10 @@ export function DatabaseSqlConsole(): React.JSX.Element {
           onKeyDown={(e) => {
             if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
               e.preventDefault()
-              void runSql()
+              runFromEditor()
+            } else if (e.key.toLowerCase() === 's' && (e.metaKey || e.ctrlKey)) {
+              e.preventDefault()
+              void quickSave()
             }
           }}
         />

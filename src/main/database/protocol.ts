@@ -1,5 +1,6 @@
 import type {
   DatabaseAlterTableInput,
+  DatabaseBlobReadInput,
   DatabaseCreateTableInput,
   DatabaseDeleteRowInput,
   DatabaseInsertRowInput,
@@ -27,6 +28,7 @@ export type DatabaseOp =
   | { kind: 'deleteQuery'; id: string }
   | { kind: 'saveView'; input: DatabaseSaveViewInput }
   | { kind: 'deleteView'; name: string }
+  | { kind: 'readBlob'; input: DatabaseBlobReadInput }
   | { kind: 'formsList' }
   | { kind: 'saveForm'; input: DatabaseSaveFormInput }
   | { kind: 'deleteForm'; id: string }

@@ -2,11 +2,17 @@ import { existsSync, promises as fs } from 'fs'
 import { join } from 'path'
 import { slugify } from '@shared/slug'
 import {
+  DATABASE_MAX_BACKUPS,
   isPotentiallyWriteSql,
   normalizeSqlStatement,
+  parseDatabaseBackupFilename,
+  validateDatabaseBackupFilename,
   validateDatabaseId,
   validateProjectKey,
   type DatabaseAlterTableInput,
+  type DatabaseBackup,
+  type DatabaseBlobPreview,
+  type DatabaseBlobReadInput,
   type DatabaseCreateTableInput,
   type DatabaseDeleteRowInput,
   type DatabaseInsertRowInput,
@@ -22,8 +28,6 @@ import {
 } from '@shared/database'
 import type { DatabaseForm, DatabaseSaveFormInput } from '@shared/databaseForms'
 import { runDatabaseOp } from './runner'
-
-const MAX_BACKUPS_PER_DATABASE = 10
 
 /**
  * Per-project SQLite database files under `<project>/database/<id>.db`.
@@ -54,7 +58,7 @@ export class DatabaseStore {
     return join(this.dbDir(project), '.backups', validateDatabaseId(id))
   }
 
-  private async createBackup(project: string, id: string, label: string): Promise<string> {
+  private async writeBackup(project: string, id: string, label: string): Promise<string> {
     const dbPath = await this.requireDb(project, id)
     const dir = this.backupsDir(project, id)
     await fs.mkdir(dir, { recursive: true })
@@ -74,7 +78,7 @@ export class DatabaseStore {
   private async pruneBackups(dir: string): Promise<void> {
     const entries = await fs.readdir(dir).catch(() => [])
     const backups = entries.filter((name) => name.toLowerCase().endsWith('.db')).sort()
-    const excess = backups.length - MAX_BACKUPS_PER_DATABASE
+    const excess = backups.length - DATABASE_MAX_BACKUPS
     if (excess <= 0) return
     for (const name of backups.slice(0, excess)) {
       await fs.rm(join(dir, name), { force: true }).catch(() => {})
@@ -206,7 +210,7 @@ export class DatabaseStore {
   ): Promise<DatabaseSchema> {
     const clean = validateDatabaseId(id)
     await this.requireDb(project, clean)
-    await this.createBackup(project, clean, String(input.object ?? 'table'))
+    await this.writeBackup(project, clean, String(input.object ?? 'table'))
     const path = this.dbPath(project, clean)
     return (await runDatabaseOp(path, { kind: 'alterTable', input })) as DatabaseSchema
   }
@@ -214,7 +218,7 @@ export class DatabaseStore {
   async deleteTable(project: string, id: string, name: string): Promise<DatabaseSchema> {
     const clean = validateDatabaseId(id)
     await this.requireDb(project, clean)
-    await this.createBackup(project, clean, `delete-${String(name ?? 'table')}`)
+    await this.writeBackup(project, clean, `delete-${String(name ?? 'table')}`)
     const path = this.dbPath(project, clean)
     return (await runDatabaseOp(path, { kind: 'deleteTable', name })) as DatabaseSchema
   }
@@ -248,9 +252,77 @@ export class DatabaseStore {
     const path = await this.requireDb(project, clean)
     const statement = normalizeSqlStatement(sql)
     if (isPotentiallyWriteSql(statement)) {
-      await this.createBackup(project, clean, 'sql')
+      await this.writeBackup(project, clean, 'sql')
     }
     return (await runDatabaseOp(path, { kind: 'sql', sql: statement })) as DatabaseSqlResult
+  }
+
+  async listBackups(project: string, id: string): Promise<DatabaseBackup[]> {
+    const clean = validateDatabaseId(id)
+    await this.requireDb(project, clean)
+    const dir = this.backupsDir(project, clean)
+    const entries = await fs.readdir(dir).catch(() => [] as string[])
+    const backups: DatabaseBackup[] = []
+    for (const name of entries) {
+      if (!name.toLowerCase().endsWith('.db')) continue
+      const stat = await fs.stat(join(dir, name)).catch(() => null)
+      if (!stat?.isFile()) continue
+      const parsed = parseDatabaseBackupFilename(name)
+      backups.push({
+        filename: name,
+        label: parsed.label,
+        size: stat.size,
+        createdAt: parsed.createdAt ?? stat.mtimeMs
+      })
+    }
+    return backups.sort((a, b) => b.createdAt - a.createdAt || b.filename.localeCompare(a.filename))
+  }
+
+  async createBackup(project: string, id: string, label = 'manual'): Promise<DatabaseBackup[]> {
+    const clean = validateDatabaseId(id)
+    await this.writeBackup(project, clean, label)
+    return this.listBackups(project, clean)
+  }
+
+  async deleteBackup(project: string, id: string, filename: string): Promise<DatabaseBackup[]> {
+    const clean = validateDatabaseId(id)
+    await this.requireDb(project, clean)
+    const file = validateDatabaseBackupFilename(filename)
+    await fs.rm(join(this.backupsDir(project, clean), file), { force: true })
+    return this.listBackups(project, clean)
+  }
+
+  async restoreBackup(project: string, id: string, filename: string): Promise<DatabaseMeta[]> {
+    const clean = validateDatabaseId(id)
+    const dbPath = await this.requireDb(project, clean)
+    const file = validateDatabaseBackupFilename(filename)
+    const backupPath = join(this.backupsDir(project, clean), file)
+    const handle = await fs.open(backupPath, 'r').catch(() => null)
+    if (!handle) throw new Error(`Backup not found: ${filename}`)
+    try {
+      const header = Buffer.alloc(16)
+      const { bytesRead } = await handle.read(header, 0, 16, 0)
+      if (bytesRead < 16 || header.toString('utf8', 0, 15) !== 'SQLite format 3') {
+        throw new Error('This file is not a valid database backup.')
+      }
+    } finally {
+      await handle.close()
+    }
+    await this.writeBackup(project, clean, 'pre-restore')
+    await fs.copyFile(backupPath, dbPath)
+    for (const suffix of ['-journal', '-wal', '-shm']) {
+      await fs.rm(`${dbPath}${suffix}`, { force: true }).catch(() => {})
+    }
+    return this.listDatabases(project)
+  }
+
+  async readBlob(
+    project: string,
+    id: string,
+    input: DatabaseBlobReadInput
+  ): Promise<DatabaseBlobPreview> {
+    const path = await this.requireDb(project, id)
+    return (await runDatabaseOp(path, { kind: 'readBlob', input })) as DatabaseBlobPreview
   }
 
   async listQueries(project: string, id: string): Promise<DatabaseSavedQuery[]> {
@@ -279,7 +351,7 @@ export class DatabaseStore {
   ): Promise<DatabaseSchema> {
     const clean = validateDatabaseId(id)
     await this.requireDb(project, clean)
-    await this.createBackup(project, clean, `view-${String(input.name ?? 'view')}`)
+    await this.writeBackup(project, clean, `view-${String(input.name ?? 'view')}`)
     const path = this.dbPath(project, clean)
     return (await runDatabaseOp(path, { kind: 'saveView', input })) as DatabaseSchema
   }
@@ -287,7 +359,7 @@ export class DatabaseStore {
   async deleteView(project: string, id: string, name: string): Promise<DatabaseSchema> {
     const clean = validateDatabaseId(id)
     await this.requireDb(project, clean)
-    await this.createBackup(project, clean, `delete-view-${String(name ?? 'view')}`)
+    await this.writeBackup(project, clean, `delete-view-${String(name ?? 'view')}`)
     const path = this.dbPath(project, clean)
     return (await runDatabaseOp(path, { kind: 'deleteView', name })) as DatabaseSchema
   }

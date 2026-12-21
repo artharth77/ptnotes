@@ -3,6 +3,7 @@ import { existsSync } from 'fs'
 import { basename } from 'path'
 import { DatabaseSync, constants } from 'node:sqlite'
 import {
+  buildBlobReadSql,
   buildCreateTableSql,
   buildCreateViewSql,
   buildDataQuery,
@@ -20,6 +21,7 @@ import {
   validateDatabaseIdentifier,
   type DatabaseAlterColumnDef,
   type DatabaseAlterTableInput,
+  type DatabaseBlobPreview,
   type DatabaseCell,
   type DatabaseColumn,
   type DatabaseObject,
@@ -211,6 +213,117 @@ function normalizeCell(value: unknown): DatabaseCell {
   if (value instanceof ArrayBuffer) return { blobSize: value.byteLength }
   if (typeof value === 'boolean') return value ? 1 : 0
   return String(value)
+}
+
+const BLOB_IMAGE_PREVIEW_MAX = 2 * 1024 * 1024
+const BLOB_TEXT_PREVIEW_MAX = 64 * 1024
+const BLOB_HEX_PREVIEW_MAX = 256
+
+function detectImageMime(bytes: Uint8Array): string | null {
+  const starts = (sig: number[], offset = 0): boolean =>
+    sig.every((byte, index) => bytes[offset + index] === byte)
+  if (starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'image/png'
+  if (starts([0xff, 0xd8, 0xff])) return 'image/jpeg'
+  if (starts([0x47, 0x49, 0x46, 0x38])) return 'image/gif'
+  if (starts([0x52, 0x49, 0x46, 0x46]) && starts([0x57, 0x45, 0x42, 0x50], 8)) {
+    return 'image/webp'
+  }
+  if (starts([0x42, 0x4d])) return 'image/bmp'
+  if (starts([0x00, 0x00, 0x01, 0x00])) return 'image/x-icon'
+  return null
+}
+
+function looksLikeSvg(bytes: Uint8Array): boolean {
+  const head = Buffer.from(bytes.subarray(0, Math.min(bytes.length, 1024)))
+    .toString('utf8')
+    .trimStart()
+  return head.startsWith('<') && /<svg[\s>]/i.test(head)
+}
+
+function decodePreviewText(bytes: Uint8Array): { text: string; truncated: boolean } | null {
+  const sample = bytes.subarray(0, Math.min(bytes.length, 4096))
+  for (const byte of sample) {
+    if (byte === 0) return null
+    if (byte < 0x09 || (byte > 0x0d && byte < 0x20 && byte !== 0x1b)) return null
+  }
+  const truncated = bytes.length > BLOB_TEXT_PREVIEW_MAX
+  const slice = bytes.subarray(0, Math.min(bytes.length, BLOB_TEXT_PREVIEW_MAX))
+  for (let trim = 0; trim <= (truncated ? 3 : 0); trim++) {
+    try {
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(
+        trim > 0 ? slice.subarray(0, slice.length - trim) : slice
+      )
+      return { text, truncated }
+    } catch {
+      // A truncated multibyte sequence at the slice boundary is retried with fewer bytes.
+    }
+  }
+  return null
+}
+
+function hexPreview(bytes: Uint8Array, limit = BLOB_HEX_PREVIEW_MAX): string {
+  const length = Math.min(bytes.length, limit)
+  const lines: string[] = []
+  for (let offset = 0; offset < length; offset += 16) {
+    const chunk = bytes.subarray(offset, Math.min(offset + 16, length))
+    const hex = Array.from(chunk, (byte) => byte.toString(16).padStart(2, '0'))
+      .join(' ')
+      .padEnd(47, ' ')
+    const ascii = Array.from(chunk, (byte) =>
+      byte >= 0x20 && byte <= 0x7e ? String.fromCharCode(byte) : '.'
+    ).join('')
+    lines.push(`${offset.toString(16).padStart(8, '0')}  ${hex}  ${ascii}`)
+  }
+  if (bytes.length > limit) lines.push(`… ${bytes.length - limit} more bytes`)
+  return lines.join('\n')
+}
+
+function previewBlob(column: string, value: unknown): DatabaseBlobPreview {
+  let bytes: Uint8Array
+  if (value instanceof Uint8Array) bytes = value
+  else if (value instanceof ArrayBuffer) bytes = new Uint8Array(value)
+  else throw new Error('This value is not binary data.')
+  const size = bytes.byteLength
+  const imageMime = detectImageMime(bytes) ?? (looksLikeSvg(bytes) ? 'image/svg+xml' : null)
+  if (imageMime) {
+    if (size <= BLOB_IMAGE_PREVIEW_MAX) {
+      return {
+        column,
+        size,
+        kind: 'image',
+        mime: imageMime,
+        dataUrl: `data:${imageMime};base64,${Buffer.from(bytes).toString('base64')}`,
+        truncated: false
+      }
+    }
+    return {
+      column,
+      size,
+      kind: 'binary',
+      mime: imageMime,
+      text: `Image is too large to preview (${size} bytes).\n\n${hexPreview(bytes)}`,
+      truncated: true
+    }
+  }
+  const text = decodePreviewText(bytes)
+  if (text) {
+    return {
+      column,
+      size,
+      kind: 'text',
+      mime: 'text/plain',
+      text: text.text,
+      truncated: text.truncated
+    }
+  }
+  return {
+    column,
+    size,
+    kind: 'binary',
+    mime: 'application/octet-stream',
+    text: hexPreview(bytes),
+    truncated: size > BLOB_HEX_PREVIEW_MAX
+  }
 }
 
 function normalizeKeyValue(value: unknown): DatabaseSqlParam {
@@ -703,6 +816,7 @@ export function executeDatabaseOp(dbPath: string, op: DatabaseOp): unknown {
     op.kind === 'meta' ||
     op.kind === 'schema' ||
     op.kind === 'query' ||
+    op.kind === 'readBlob' ||
     op.kind === 'queriesList' ||
     op.kind === 'formsList' ||
     sqlReadOnly
@@ -809,6 +923,16 @@ export function executeDatabaseOp(dbPath: string, op: DatabaseOp): unknown {
           db.exec(`DROP TABLE ${quoteIdent(object.name)}`)
           withInternalAccess(db, () => updateFormsBoundObject(db, object.name, null))
           return loadSchema(db, dbId)
+        }
+        case 'readBlob': {
+          const schema = loadSchema(db, dbId)
+          const object = findDatabaseObject(schema, op.input.object)
+          if (!object) throw new Error(`Table or view not found: ${op.input.object}`)
+          const built = buildBlobReadSql(object, op.input.column, op.input.key)
+          const row = db.prepare(built.sql).get(...built.params) as
+            Record<string, unknown> | undefined
+          if (!row) throw new Error('Row not found. It may have been deleted.')
+          return previewBlob(op.input.column, row[op.input.column])
         }
         case 'sql':
           return runSqlStatement(db, op.sql)

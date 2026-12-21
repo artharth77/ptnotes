@@ -73,6 +73,9 @@ import type {
 import type { DashboardSnapshot } from './dashboard'
 import type {
   DatabaseAlterTableInput,
+  DatabaseBackup,
+  DatabaseBlobPreview,
+  DatabaseBlobReadInput,
   DatabaseCreateTableInput,
   DatabaseDeleteRowInput,
   DatabaseInsertRowInput,
@@ -476,7 +479,20 @@ export function createApi(t: Transport) {
         input: DatabaseSaveFormInput
       ): Promise<DatabaseForm[]> => invoke('database:saveForm', project, id, input),
       deleteForm: (project: string, id: string, formId: string): Promise<DatabaseForm[]> =>
-        invoke('database:deleteForm', project, id, formId)
+        invoke('database:deleteForm', project, id, formId),
+      listBackups: (project: string, id: string): Promise<DatabaseBackup[]> =>
+        invoke('database:listBackups', project, id),
+      createBackup: (project: string, id: string, label?: string): Promise<DatabaseBackup[]> =>
+        invoke('database:createBackup', project, id, label),
+      deleteBackup: (project: string, id: string, filename: string): Promise<DatabaseBackup[]> =>
+        invoke('database:deleteBackup', project, id, filename),
+      restoreBackup: (project: string, id: string, filename: string): Promise<DatabaseMeta[]> =>
+        invoke('database:restoreBackup', project, id, filename),
+      readBlob: (
+        project: string,
+        id: string,
+        input: DatabaseBlobReadInput
+      ): Promise<DatabaseBlobPreview> => invoke('database:readBlob', project, id, input)
     },
 
     gallery: {

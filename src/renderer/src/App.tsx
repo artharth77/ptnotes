@@ -798,14 +798,20 @@ function App(): React.JSX.Element {
   }, [])
 
   // Global panel shortcuts: Cmd/Ctrl+Shift+C toggles chat, Cmd/Ctrl+Shift+M toggles modules,
-  // Cmd/Ctrl+Shift+G toggles the bots group chat
+  // Cmd/Ctrl+Shift+G toggles the bots group chat, Cmd/Ctrl+Shift+D opens the Data tab
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent): void {
       const mod = (isMacPlatform() ? e.metaKey : e.ctrlKey) && e.shiftKey
       if (!mod || e.altKey) return
       const key = e.key.toLowerCase()
-      if (key !== 'c' && key !== 'm' && key !== 'g') return
+      if (key !== 'c' && key !== 'm' && key !== 'g' && key !== 'd') return
       if (hasOpenOverlay()) return
+      if (key === 'd') {
+        if (!activeProject) return
+        e.preventDefault()
+        useAppStore.getState().setTab('database')
+        return
+      }
       e.preventDefault()
       const view = key === 'c' ? 'chat' : key === 'm' ? 'modules' : 'bots'
       if (view !== 'chat' && !activeProject) return
