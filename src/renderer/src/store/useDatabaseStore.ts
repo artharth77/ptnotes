@@ -56,6 +56,7 @@ export interface DatabaseState {
 
   loadProject: (project: string) => Promise<void>
   refreshDatabases: () => Promise<void>
+  refreshAfterExternalWrite: () => Promise<void>
   selectDatabase: (id: string | null) => Promise<void>
   refreshSchema: () => Promise<void>
   refreshSavedQueries: () => Promise<void>
@@ -217,6 +218,18 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
     } catch (e) {
       set({ error: friendlyError(e) })
     }
+  },
+
+  async refreshAfterExternalWrite() {
+    const { project, activeDbId } = get()
+    if (!project) return
+    await get().refreshDatabases()
+    if (get().project !== project) return
+    if (!activeDbId || get().activeDbId !== activeDbId) return
+    await get().refreshSchema()
+    if (get().project !== project || get().activeDbId !== activeDbId) return
+    await Promise.all([get().refreshForms(), get().refreshSavedQueries()])
+    if (get().activeObject) await get().refreshQuery()
   },
 
   async selectDatabase(id) {
@@ -457,6 +470,7 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
         }
         await get().refreshForms()
         await get().refreshDatabases()
+        if (get().activeObject) await get().refreshQuery()
       }
     } catch (e) {
       if (seq !== sqlSeq || get().project !== project || get().activeDbId !== activeDbId) return

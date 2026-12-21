@@ -13,5 +13,6 @@ export const MCP_PATH = '/mcp'
 export const DEFAULT_MCP_CATEGORIES: McpServerCategories = {
   notes: true,
   kanban: true,
-  planner: true
+  planner: true,
+  database: false
 }

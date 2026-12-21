@@ -32,6 +32,8 @@ import {
   serializeFormLayout
 } from '../src/shared/databaseForms'
 import { DatabaseStore } from '../src/main/database/store'
+import { databaseTools } from '../src/main/ai/databaseTools'
+import type { ToolContext } from '../src/main/ai/tools'
 import { installAuthorizer } from '../src/main/database/executor'
 
 // ---- identifiers ----
@@ -1286,6 +1288,216 @@ try {
   await assert.rejects(() => store.schema('../Demo Project', 'clients'), /Invalid project name/)
 } finally {
   await fs.rm(root, { recursive: true, force: true })
+}
+
+// ---- database AI tools (database_schema / database_query / database_execute) ----
+
+const toolRoot = await fs.mkdtemp(join(tmpdir(), 'ptnotes-db-tools-test-'))
+try {
+  const store = new DatabaseStore(() => toolRoot)
+  const project = 'Tools Project'
+  await fs.mkdir(join(toolRoot, project), { recursive: true })
+  await store.createDatabase(project, 'Team DB')
+  const calls: Array<Parameters<ToolContext['confirm']>[0]> = []
+  let approve = true
+  const ctx = {
+    service: { root: toolRoot } as unknown as ToolContext['service'],
+    activeProject: project,
+    confirm: async (req) => {
+      calls.push(req)
+      return approve
+    }
+  } satisfies ToolContext
+
+  const tool = (name: string): (typeof databaseTools)[number] => {
+    const found = databaseTools.find((t) => t.definition.function.name === name)
+    assert.ok(found, `tool ${name} exists`)
+    return found
+  }
+  const run = async (
+    name: string,
+    args: Record<string, unknown>
+  ): Promise<Record<string, unknown>> => {
+    const raw = await tool(name).execute(args, ctx)
+    return JSON.parse(raw) as Record<string, unknown>
+  }
+
+  assert.deepEqual(
+    databaseTools.map((t) => t.definition.function.name),
+    ['database_schema', 'database_query', 'database_execute']
+  )
+
+  // listing databases without a database argument
+  let res = await run('database_schema', { database: '' })
+  assert.equal(res.ok, true)
+  const listed = res.databases as Array<{ id: string; tableCount: number }>
+  assert.deepEqual(
+    listed.map((d) => d.id),
+    ['team-db']
+  )
+  assert.equal(listed[0].tableCount, 0)
+
+  // execute: read-only SQL is rejected without asking for confirmation
+  res = await run('database_execute', {
+    database: 'team-db',
+    sql: 'SELECT 1'
+  })
+  assert.equal(res.ok, false)
+  assert.match(String(res.error), /database_query/)
+  assert.equal(calls.length, 0, 'read-only execute does not prompt')
+
+  // execute: cancelled write does not run
+  approve = false
+  res = await run('database_execute', {
+    database: 'team-db',
+    sql: 'CREATE TABLE "people" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "name" TEXT NOT NULL, "age" INTEGER)'
+  })
+  assert.equal(res.ok, false)
+  assert.equal(res.cancelled, true)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].title, 'Confirm SQL Write')
+  assert.equal(calls[0].confirmLabel, 'Run SQL')
+  assert.match(calls[0].message, /team-db/)
+  assert.match(calls[0].message, /Tools Project/)
+  assert.match(calls[0].items[0], /CREATE TABLE "people"/)
+  assert.equal((await store.listDatabases(project))[0].tableCount, 0)
+
+  // execute: approved write is confirmed, backed up, and runs
+  approve = true
+  res = await run('database_execute', {
+    database: 'Team DB',
+    sql: 'CREATE TABLE "people" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "name" TEXT NOT NULL, "age" INTEGER)'
+  })
+  assert.equal(res.ok, true)
+  assert.equal(res.database, 'team-db')
+  assert.equal((await store.listDatabases(project))[0].tableCount, 1)
+  const backups = await fs.readdir(join(toolRoot, project, 'database', '.backups', 'team-db'))
+  assert.ok(backups.filter((name) => name.endsWith('.db')).length >= 1)
+
+  // multi-statement SQL is rejected
+  res = await run('database_execute', {
+    database: 'team-db',
+    sql: "INSERT INTO people (name) VALUES ('A'); INSERT INTO people (name) VALUES ('B')"
+  })
+  assert.equal(res.ok, false)
+  assert.match(String(res.error), /one SQL statement/i)
+  assert.equal(calls.length, 2, 'invalid multi-statement SQL never prompts')
+
+  // writes through query are rejected without prompting
+  res = await run('database_query', {
+    database: 'team-db',
+    sql: "INSERT INTO people (name) VALUES ('Bad')"
+  })
+  assert.equal(res.ok, false)
+  assert.match(String(res.error), /database_execute/)
+  assert.equal(calls.length, 2)
+
+  // seed rows and read them through SQL + object queries
+  await store.insertRow(project, 'team-db', { object: 'people', values: { name: 'Ada', age: 36 } })
+  await store.insertRow(project, 'team-db', {
+    object: 'people',
+    values: { name: 'Grace', age: 44 }
+  })
+  await store.insertRow(project, 'team-db', {
+    object: 'people',
+    values: { name: 'Linus', age: 28 }
+  })
+
+  res = await run('database_query', {
+    database: 'team-db',
+    sql: 'SELECT name, age FROM people ORDER BY age'
+  })
+  assert.equal(res.ok, true)
+  assert.equal(res.mode, 'sql')
+  assert.deepEqual(res.columns, ['name', 'age'])
+  assert.deepEqual(res.rows, [
+    ['Linus', 28],
+    ['Ada', 36],
+    ['Grace', 44]
+  ])
+  assert.equal(res.rowCount, 3)
+  assert.equal(res.truncated, false)
+
+  res = await run('database_query', {
+    database: 'team-db',
+    object: 'people',
+    filters: [{ column: 'age', op: 'gte', value: 30 }],
+    sort: [{ column: 'name', direction: 'desc' }],
+    limit: 1
+  })
+  assert.equal(res.ok, true)
+  assert.equal(res.mode, 'object')
+  assert.deepEqual(res.rows, [[2, 'Grace', 44]])
+  assert.equal(res.total, 2)
+  assert.equal(res.hasMore, true)
+  assert.deepEqual(res.rowKeys, [[2]])
+
+  res = await run('database_query', {
+    database: 'team-db',
+    sql: 'SELECT 1',
+    object: 'people'
+  })
+  assert.equal(res.ok, false)
+  assert.match(String(res.error), /either/)
+
+  res = await run('database_query', { database: 'team-db' })
+  assert.equal(res.ok, false)
+
+  // schema tool returns tables, columns, saved queries and bound forms
+  await store.saveQuery(project, 'team-db', { name: 'Adults', sql: 'SELECT * FROM people' })
+  await store.saveForm(project, 'team-db', {
+    name: 'Person Form',
+    object: 'people',
+    fields: [{ column: 'name', label: 'Full name' }]
+  })
+
+  // internal tables stay unauthorized through both tools
+  res = await run('database_query', {
+    database: 'team-db',
+    sql: 'SELECT * FROM _ptnotes_forms'
+  })
+  assert.equal(res.ok, false)
+  assert.match(String(res.error), /prohibited|not authorized/)
+  res = await run('database_execute', {
+    database: 'team-db',
+    sql: 'DROP TABLE _ptnotes_forms'
+  })
+  assert.equal(res.ok, false)
+  assert.match(String(res.error), /prohibited|not authorized/)
+  res = await run('database_schema', { database: 'Team DB' })
+  assert.equal(res.ok, true)
+  const dbInfo = res.database as Record<string, unknown>
+  assert.equal(dbInfo.id, 'team-db')
+  const tables = dbInfo.tables as Array<{
+    name: string
+    editable: boolean
+    columns: Array<{ name: string; type: string; primaryKey: boolean; autoIncrement: boolean }>
+  }>
+  assert.equal(tables[0].name, 'people')
+  assert.equal(tables[0].editable, true)
+  assert.equal(tables[0].columns[0].name, 'id')
+  assert.equal(tables[0].columns[0].primaryKey, true)
+  assert.equal(tables[0].columns[0].autoIncrement, true)
+  assert.equal(tables[0].columns[1].type, 'text')
+  const savedQueries = dbInfo.savedQueries as Array<{ name: string }>
+  assert.equal(savedQueries[0].name, 'Adults')
+  const forms = dbInfo.forms as Array<{ name: string; object: string }>
+  assert.equal(forms[0].name, 'Person Form')
+  assert.equal(forms[0].object, 'people')
+
+  res = await run('database_schema', { database: 'missing' })
+  assert.equal(res.ok, false)
+  assert.match(String(res.error), /not found/)
+
+  // querying an unknown object/database returns friendly errors
+  res = await run('database_query', { database: 'missing', sql: 'SELECT 1' })
+  assert.equal(res.ok, false)
+  assert.match(String(res.error), /not found/)
+  res = await run('database_query', { database: 'team-db', object: 'nope' })
+  assert.equal(res.ok, false)
+  assert.match(String(res.error), /not found/i)
+} finally {
+  await fs.rm(toolRoot, { recursive: true, force: true })
 }
 
 console.log('database tests passed')

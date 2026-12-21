@@ -6,6 +6,7 @@ import { resolveSecretTokens, secretToken } from '@shared/secrets'
 import { DEFAULT_MCP_CATEGORIES } from '@shared/mcpServer'
 import type { ConfirmRequest, McpServerCategories } from '@shared/types'
 import { tools as chatTools, type PTTool, type ToolContext } from '../ai/tools'
+import { databaseTools } from '../ai/databaseTools'
 import type { PTNotesService } from '../service/PTNotesService'
 import { APP_VERSION } from '../version'
 
@@ -28,7 +29,10 @@ const TOOL_CATEGORY: Record<string, keyof McpServerCategories> = {
   update_schedule: 'planner',
   add_task: 'planner',
   update_task: 'planner',
-  set_calendar: 'planner'
+  set_calendar: 'planner',
+  database_schema: 'database',
+  database_query: 'database',
+  database_execute: 'database'
 }
 
 /** Kanban tools whose arguments may carry secret tokens that must be resolved before execution. */
@@ -83,11 +87,11 @@ function withRequiredProject(tool: PTTool): PTTool {
   }
 }
 
-const projectTools = chatTools
+const projectTools = [...chatTools, ...databaseTools]
   .filter((t) => TOOL_CATEGORY[t.definition.function.name])
   .map(withRequiredProject)
 
-/** The MCP tool surface for the enabled categories: `list_projects` + notes/kanban/planner tools. */
+/** The MCP tool surface for the enabled categories: `list_projects` + notes/kanban/planner/database tools. */
 export function buildMcpTools(categories: McpServerCategories = DEFAULT_MCP_CATEGORIES): PTTool[] {
   return [
     listProjectsTool,
@@ -118,7 +122,7 @@ export function createPtNotesMcpServer(
     {
       capabilities: { tools: {} },
       instructions:
-        'PTNotes exposes its project data (notes, kanban cards, planner schedules). Every project tool requires an explicit `project` argument — call list_projects first to discover valid project names.'
+        'PTNotes exposes its project data (notes, kanban cards, planner schedules and project databases). Every project tool requires an explicit `project` argument — call list_projects first to discover valid project names.'
     }
   )
 

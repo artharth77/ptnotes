@@ -1235,16 +1235,21 @@ function McpServerPane(): React.JSX.Element {
   const categoryRows: { key: keyof McpServerCategories; label: string; desc: string }[] = [
     { key: 'notes', label: 'Notes', desc: 'list, read, create, update and delete notes' },
     { key: 'kanban', label: 'Kanban', desc: 'cards, comments, moves' },
-    { key: 'planner', label: 'Planner', desc: 'schedules, tasks and the working-day calendar' }
+    { key: 'planner', label: 'Planner', desc: 'schedules, tasks and the working-day calendar' },
+    {
+      key: 'database',
+      label: 'Database',
+      desc: 'project database schema, read-only queries and confirmed SQL writes'
+    }
   ]
 
   return (
     <>
       <p className="hint">
-        Expose PTNotes projects, notes, kanban cards and planner schedules to external MCP clients
-        (Claude Desktop, Cursor, …). The server listens on localhost only by default and always
-        requires the bearer token below. Every tool requires an explicit project name; clients
-        discover them with list_projects.
+        Expose PTNotes projects, notes, kanban cards, planner schedules and project databases to
+        external MCP clients (Claude Desktop, Cursor, …). The server listens on localhost only by
+        default and always requires the bearer token below. Every tool requires an explicit project
+        name; clients discover them with list_projects.
       </p>
       <div className="module-settings-list">
         <div

@@ -2,6 +2,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { PTTool, ToolContext } from '../ai/tools'
+import { databaseTools } from '../ai/databaseTools'
 import { createBrowserMcpServer } from './playwrightServer'
 import { APP_VERSION } from '../version'
 import type { SettingsStore } from '../settings'
@@ -83,6 +84,19 @@ const BROWSER_TOOLSET: Toolset = {
   }
 }
 
+const DATABASE_TOOLSET: Toolset = {
+  id: 'database',
+  name: 'Database',
+  summary:
+    'Inspect project databases, run read-only queries, and execute confirmed SQL writes with automatic backups.',
+  async toolCount(): Promise<number> {
+    return databaseTools.length
+  },
+  async buildTools(): Promise<PTTool[]> {
+    return databaseTools
+  }
+}
+
 function sanitizeToolName(value: string): string {
   return value.replace(/[^a-zA-Z0-9_-]/g, '_')
 }
@@ -127,7 +141,7 @@ function mcpToolset(server: McpServerConfig): Toolset {
 }
 
 export function listToolsets(): Toolset[] {
-  return [BROWSER_TOOLSET, ...getMcpServerStore().list().map(mcpToolset)]
+  return [BROWSER_TOOLSET, DATABASE_TOOLSET, ...getMcpServerStore().list().map(mcpToolset)]
 }
 
 const toolCache = new Map<string, PTTool[]>()
@@ -173,10 +187,16 @@ const BROWSER_PROMPT = `Browser toolset is available. You can navigate, click, t
 - browser_screenshot saves a PNG screenshot to the active project's screenshots folder; pass project to target another project.
 - headless mode runs the browser invisibly — always call ask_user to warn the user before calling browser_set_mode(headless=true), and proceed only if they confirm.`
 
+const DATABASE_PROMPT = `Database toolset is available for project SQLite databases.
+- Call database_schema to list databases or inspect tables, views, columns, saved queries and forms.
+- Use database_query for read-only statements (SELECT, VALUES, EXPLAIN or read-only PRAGMA) or structured object queries.
+- Use database_execute for a single write statement; a confirmation dialog is shown automatically and a backup is saved first — do not ask the user first via ask_user.`
+
 export async function buildPromptSection(disabledToolsets: string[]): Promise<string | null> {
   const disabled = new Set(disabledToolsets)
   const sections: string[] = []
   if (!disabled.has('browser')) sections.push(BROWSER_PROMPT)
+  if (!disabled.has('database')) sections.push(DATABASE_PROMPT)
 
   const manager = getMcpClientManager()
   for (const server of getMcpServerStore().list()) {

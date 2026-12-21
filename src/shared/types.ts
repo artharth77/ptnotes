@@ -154,6 +154,7 @@ export interface McpServerCategories {
   notes: boolean
   kanban: boolean
   planner: boolean
+  database: boolean
 }
 
 export type McpServerListenAddress = '127.0.0.1' | '0.0.0.0'
@@ -454,6 +455,10 @@ export interface ConfirmRequest {
   project: string
   message: string
   items: string[]
+  /** Optional dialog heading (defaults to "Confirm Delete"). */
+  title?: string
+  /** Optional confirm button label (defaults to "Delete"). */
+  confirmLabel?: string
 }
 
 export interface ConfirmResponse {

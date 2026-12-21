@@ -42,6 +42,9 @@ assert.ok(toolNames.includes('browser_set_mode'), 'has browser_set_mode')
 assert.ok(toolNames.includes('browser_wait_for'), 'has browser_wait_for')
 assert.ok(toolNames.includes('browser_press_key'), 'has browser_press_key')
 assert.ok(toolNames.includes('browser_navigate_back'), 'has browser_navigate_back')
+assert.ok(toolNames.includes('database_schema'), 'has database_schema')
+assert.ok(toolNames.includes('database_query'), 'has database_query')
+assert.ok(toolNames.includes('database_execute'), 'has database_execute')
 
 // verify tool definitions have correct shape
 for (const tool of tools) {
@@ -63,18 +66,25 @@ for (const tool of tools) {
   )
 }
 
-// browser disabled → should return empty
-const emptyTools = await buildChatTools(['browser'])
-assert.equal(emptyTools.length, 0, 'disabled browser → no tools')
+// browser disabled → only the database toolset remains
+const dbOnly = await buildChatTools(['browser'])
+assert.deepEqual(
+  dbOnly.map((t) => t.definition.function.name),
+  ['database_schema', 'database_query', 'database_execute'],
+  'disabled browser leaves only database tools'
+)
+const emptyTools = await buildChatTools(['browser', 'database'])
+assert.equal(emptyTools.length, 0, 'disabled browser + database → no tools')
 
 // prompt section
 const section = await buildPromptSection([])
-assert.ok(section, 'prompt section present when browser enabled')
+assert.ok(section, 'prompt section present when toolsets enabled')
 assert.ok(section!.includes('browser_set_mode'), 'prompt section mentions headless rule')
 assert.ok(section!.includes('ask_user'), 'prompt section mentions ask_user')
+assert.ok(section!.includes('database_schema'), 'prompt section mentions database rules')
 
-const noSection = await buildPromptSection(['browser'])
-assert.equal(noSection, null, 'prompt section absent when browser disabled')
+const noSection = await buildPromptSection(['browser', 'database'])
+assert.equal(noSection, null, 'prompt section absent when toolsets disabled')
 
 // ---- Built-in MCP server (Streamable HTTP) ----
 
@@ -90,13 +100,32 @@ const { StreamableHTTPClientTransport } =
   await import('@modelcontextprotocol/sdk/client/streamableHttp.js')
 const { LATEST_PROTOCOL_VERSION } = await import('@modelcontextprotocol/sdk/types.js')
 
-const ALL_CATEGORIES = { notes: true, kanban: true, planner: true }
+const ALL_CATEGORIES = { notes: true, kanban: true, planner: true, database: true }
 const TOTAL_TOOLS = mcpToolCount(ALL_CATEGORIES)
 
 assert.equal(
   normalizeMcpServerSettings(undefined).listenOnAllInterfaces,
   false,
   'legacy settings default to loopback-only access'
+)
+assert.deepEqual(
+  normalizeMcpServerSettings(undefined).categories,
+  { notes: true, kanban: true, planner: true, database: false },
+  'database category is off by default'
+)
+assert.equal(
+  normalizeMcpServerSettings({
+    categories: { notes: true, kanban: true, planner: true }
+  }).categories.database,
+  false,
+  'legacy settings without database category keep it off'
+)
+assert.equal(
+  normalizeMcpServerSettings({
+    categories: { notes: true, kanban: true, planner: true, database: true }
+  }).categories.database,
+  true,
+  'database category is preserved when enabled'
 )
 assert.equal(
   normalizeMcpServerSettings({ listenOnAllInterfaces: true }).listenOnAllInterfaces,
@@ -208,6 +237,9 @@ const names = listed.tools.map((t) => t.name)
 assert.ok(names.includes('list_projects'), 'has list_projects')
 assert.ok(names.includes('create_note'), 'has create_note')
 assert.ok(names.includes('add_task'), 'has add_task')
+assert.ok(names.includes('database_schema'), 'has database_schema')
+assert.ok(names.includes('database_query'), 'has database_query')
+assert.ok(names.includes('database_execute'), 'has database_execute')
 assert.ok(!names.includes('ask_user'), 'does not expose ask_user')
 assert.ok(!names.includes('read_file'), 'does not expose file tools')
 for (const t of listed.tools) {
@@ -230,6 +262,45 @@ assert.ok(textOf(created).includes('"ok":true'), 'create_note succeeds')
 
 const notes = await client.callTool({ name: 'list_notes', arguments: { project: 'McpTest' } })
 assert.ok(textOf(notes).includes('mcp-note'), 'created note is listed')
+
+// database tools over MCP + fail-closed write confirmation without elicitation
+const { DatabaseStore } = await import('../src/main/database/store')
+const dbStore = new DatabaseStore(() => ROOT)
+await dbStore.createDatabase('McpTest', 'Mcp DB')
+await dbStore.createTable('McpTest', 'mcp-db', {
+  name: 'items',
+  columns: [
+    { name: 'id', type: 'integer', primaryKey: true, autoIncrement: true },
+    { name: 'title', type: 'text' }
+  ]
+})
+await dbStore.insertRow('McpTest', 'mcp-db', { object: 'items', values: { title: 'Alpha' } })
+const dbSchema = await client.callTool({
+  name: 'database_schema',
+  arguments: { project: 'McpTest', database: 'mcp-db' }
+})
+assert.ok(textOf(dbSchema).includes('"items"'), 'database_schema lists tables')
+const dbQuery = await client.callTool({
+  name: 'database_query',
+  arguments: { project: 'McpTest', database: 'mcp-db', sql: 'SELECT title FROM items' }
+})
+assert.ok(textOf(dbQuery).includes('Alpha'), 'database_query returns rows')
+const dbWrite = await client.callTool({
+  name: 'database_execute',
+  arguments: {
+    project: 'McpTest',
+    database: 'mcp-db',
+    sql: "INSERT INTO items (title) VALUES ('Beta')"
+  }
+})
+assert.equal(
+  dbWrite.isError,
+  undefined,
+  'database_execute without elicitation returns a cancelled result'
+)
+assert.ok(textOf(dbWrite).includes('"cancelled":true'), 'write is cancelled without elicitation')
+const dbAfter = await dbStore.query('McpTest', 'mcp-db', { object: 'items' })
+assert.equal(dbAfter.total, 1, 'cancelled write did not run')
 
 await client.close()
 
@@ -275,7 +346,7 @@ await host.reconfigure(
     enabled: true,
     port: 0,
     token,
-    categories: { notes: true, kanban: true, planner: false },
+    categories: { notes: true, kanban: true, planner: false, database: true },
     listenOnAllInterfaces: false
   },
   service
@@ -292,8 +363,34 @@ assert.ok(!partialNames.includes('add_task'), 'planner tool hidden when disabled
 assert.ok(!partialNames.includes('list_schedules'), 'planner list hidden when disabled')
 assert.ok(partialNames.includes('create_note'), 'notes tool still exposed')
 assert.ok(partialNames.includes('create_kanban_card'), 'kanban tool still exposed')
+assert.ok(partialNames.includes('database_schema'), 'database tool still exposed')
 assert.ok(partialNames.includes('list_projects'), 'list_projects always exposed')
 await partialClient.close()
+
+// database category disabled by default → database tools disappear
+await host.reconfigure(
+  {
+    enabled: true,
+    port: 0,
+    token,
+    categories: { notes: true, kanban: true, planner: true, database: false },
+    listenOnAllInterfaces: false
+  },
+  service
+)
+status = host.getStatus(true)
+assert.equal(status.toolCount, TOTAL_TOOLS - 3, 'database tools removed from the count')
+const dbOffTransport = new StreamableHTTPClientTransport(new URL(status.url), {
+  requestInit: { headers: { Authorization: `Bearer ${token}` } }
+})
+const dbOffClient = new Client({ name: 'ptnotes-mcp-dboff', version: '0.0.0' })
+await dbOffClient.connect(dbOffTransport)
+const dbOffNames = (await dbOffClient.listTools()).tools.map((t) => t.name)
+assert.ok(!dbOffNames.includes('database_schema'), 'database_schema hidden when disabled')
+assert.ok(!dbOffNames.includes('database_query'), 'database_query hidden when disabled')
+assert.ok(!dbOffNames.includes('database_execute'), 'database_execute hidden when disabled')
+assert.ok(dbOffNames.includes('create_note'), 'notes tools remain when database disabled')
+await dbOffClient.close()
 
 await host.stop()
 assert.equal(host.getStatus(true).running, false, 'MCP server stopped')
