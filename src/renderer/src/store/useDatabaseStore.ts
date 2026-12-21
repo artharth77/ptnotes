@@ -14,6 +14,7 @@ import {
   type DatabaseSqlParam,
   type DatabaseSqlResult
 } from '@shared/database'
+import type { DatabaseForm, DatabaseSaveFormInput } from '@shared/databaseForms'
 import { slugify } from '@shared/slug'
 import { friendlyError } from '../errors'
 
@@ -50,13 +51,19 @@ export interface DatabaseState {
   sqlRunning: boolean
   sqlLoadedQueryId: string | null
   sqlLoadedQueryName: string | null
+  forms: DatabaseForm[]
+  activeFormId: string | null
 
   loadProject: (project: string) => Promise<void>
   refreshDatabases: () => Promise<void>
   selectDatabase: (id: string | null) => Promise<void>
   refreshSchema: () => Promise<void>
   refreshSavedQueries: () => Promise<void>
+  refreshForms: () => Promise<void>
   selectObject: (name: string) => Promise<void>
+  selectForm: (id: string) => Promise<void>
+  saveForm: (input: DatabaseSaveFormInput) => Promise<void>
+  deleteForm: (id: string) => Promise<void>
   openConsole: (savedQueryId?: string) => void
   newQuery: () => void
   loadSavedQuery: (id: string) => void
@@ -78,9 +85,13 @@ export interface DatabaseState {
   createTable: (input: DatabaseCreateTableInput) => Promise<void>
   alterTable: (input: DatabaseAlterTableInput) => Promise<void>
   deleteTable: (name: string) => Promise<void>
-  addRow: (values: DatabaseInsertRowInput['values']) => Promise<void>
-  updateRow: (key: DatabaseSqlParam[], values: Record<string, DatabaseInputValue>) => Promise<void>
-  deleteRow: (key: DatabaseSqlParam[]) => Promise<void>
+  addRow: (values: DatabaseInsertRowInput['values'], objectName?: string) => Promise<void>
+  updateRow: (
+    key: DatabaseSqlParam[],
+    values: Record<string, DatabaseInputValue>,
+    objectName?: string
+  ) => Promise<void>
+  deleteRow: (key: DatabaseSqlParam[], objectName?: string) => Promise<void>
 }
 
 function objectsOf(schema: DatabaseSchema | null): DatabaseSchema['tables'] {
@@ -113,6 +124,8 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
   sqlRunning: false,
   sqlLoadedQueryId: null,
   sqlLoadedQueryName: null,
+  forms: [],
+  activeFormId: null,
 
   async loadProject(project) {
     if (get().loadedProject === project && get().project === project) return
@@ -144,7 +157,9 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
             sqlError: null,
             sqlRunning: false,
             sqlLoadedQueryId: null,
-            sqlLoadedQueryName: null
+            sqlLoadedQueryName: null,
+            forms: [],
+            activeFormId: null
           }
         : { loadingDatabases: true, error: null }
     )
@@ -182,7 +197,9 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
         sqlResult: null,
         sqlError: null,
         sqlLoadedQueryId: null,
-        sqlLoadedQueryName: null
+        sqlLoadedQueryName: null,
+        forms: [],
+        activeFormId: null
       })
     }
   },
@@ -228,7 +245,9 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
       sqlError: null,
       sqlRunning: false,
       sqlLoadedQueryId: null,
-      sqlLoadedQueryName: null
+      sqlLoadedQueryName: null,
+      forms: [],
+      activeFormId: null
     })
     if (!id) return
     let schema: DatabaseSchema
@@ -243,6 +262,7 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
     if (get().project !== project || get().activeDbId !== id) return
     set({ schema, loadingSchema: false })
     void get().refreshSavedQueries()
+    void get().refreshForms()
     const objects = objectsOf(schema)
     const remembered = localStorage.getItem(lastObjectKey(project, id))
     const next = objects.find((o) => o.name === remembered) ?? objects[0]
@@ -283,6 +303,24 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
     }
   },
 
+  async refreshForms() {
+    const { project, activeDbId } = get()
+    if (!project || !activeDbId) return
+    try {
+      const forms = await window.ptnotes.database.listForms(project, activeDbId)
+      if (get().project !== project || get().activeDbId !== activeDbId) return
+      const activeFormId = get().activeFormId
+      set({ forms })
+      if (activeFormId && !forms.some((f) => f.id === activeFormId)) {
+        set({ activeFormId: null })
+      }
+    } catch (e) {
+      if (get().project === project && get().activeDbId === activeDbId) {
+        set({ error: friendlyError(e) })
+      }
+    }
+  },
+
   async selectObject(name) {
     const { project, activeDbId } = get()
     if (!project || !activeDbId) return
@@ -290,6 +328,7 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
     localStorage.setItem(lastObjectKey(project, activeDbId), name)
     set({
       activeObject: name,
+      activeFormId: null,
       consoleOpen: false,
       result: null,
       search: '',
@@ -302,18 +341,65 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
     await get().refreshQuery()
   },
 
+  async selectForm(id) {
+    const { project, activeDbId, forms } = get()
+    if (!project || !activeDbId) return
+    if (!forms.some((f) => f.id === id)) return
+    querySeq++
+    sqlSeq++
+    set({
+      activeFormId: id,
+      activeObject: null,
+      consoleOpen: false,
+      result: null,
+      search: '',
+      filters: {},
+      sort: null,
+      page: 0,
+      queryError: null,
+      loadingQuery: false,
+      sqlRunning: false,
+      sqlResult: null,
+      sqlError: null
+    })
+  },
+
+  async saveForm(input) {
+    const { project, activeDbId } = get()
+    if (!project || !activeDbId) return
+    const forms = await window.ptnotes.database.saveForm(project, activeDbId, input)
+    if (get().project !== project || get().activeDbId !== activeDbId) return
+    const saved = forms.find((f) =>
+      input.id ? f.id === input.id : f.name.toLowerCase() === input.name.trim().toLowerCase()
+    )
+    set({ forms })
+    if (saved) await get().selectForm(saved.id)
+  },
+
+  async deleteForm(id) {
+    const { project, activeDbId } = get()
+    if (!project || !activeDbId) return
+    const forms = await window.ptnotes.database.deleteForm(project, activeDbId, id)
+    if (get().project !== project || get().activeDbId !== activeDbId) return
+    set({
+      forms,
+      activeFormId: get().activeFormId === id ? null : get().activeFormId
+    })
+  },
+
   openConsole(savedQueryId) {
     if (savedQueryId) {
       get().loadSavedQuery(savedQueryId)
       return
     }
-    set({ consoleOpen: true })
+    set({ consoleOpen: true, activeFormId: null })
   },
 
   newQuery() {
     sqlSeq++
     set({
       consoleOpen: true,
+      activeFormId: null,
       sqlText: '',
       sqlResult: null,
       sqlError: null,
@@ -329,6 +415,7 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
     sqlSeq++
     set({
       consoleOpen: true,
+      activeFormId: null,
       sqlText: query.sql,
       sqlResult: null,
       sqlError: null,
@@ -368,6 +455,7 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
         } catch {
           // Schema refresh is best-effort after a write.
         }
+        await get().refreshForms()
         await get().refreshDatabases()
       }
     } catch (e) {
@@ -408,6 +496,7 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
     const schema = await window.ptnotes.database.saveView(project, activeDbId, input)
     if (get().project !== project || get().activeDbId !== activeDbId) return
     set({ schema })
+    await get().refreshForms()
     await get().refreshDatabases()
     const target = schema.views.find(
       (v) => v.name.toLowerCase() === input.name.trim().toLowerCase()
@@ -421,6 +510,7 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
     const schema = await window.ptnotes.database.deleteView(project, activeDbId, name)
     if (get().project !== project || get().activeDbId !== activeDbId) return
     set({ schema })
+    await get().refreshForms()
     await get().refreshDatabases()
     const objects = objectsOf(schema)
     if (activeObject === name || !objects.some((o) => o.name === activeObject)) {
@@ -563,6 +653,7 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
     const schema = await window.ptnotes.database.alterTable(project, activeDbId, input)
     if (get().project !== project || get().activeDbId !== activeDbId) return
     set({ schema })
+    await get().refreshForms()
     await get().refreshDatabases()
     const target = objectsOf(schema).find(
       (o) => o.name.toLowerCase() === input.name.trim().toLowerCase()
@@ -582,6 +673,7 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
     const schema = await window.ptnotes.database.deleteTable(project, activeDbId, name)
     if (get().project !== project || get().activeDbId !== activeDbId) return
     set({ schema })
+    await get().refreshForms()
     await get().refreshDatabases()
     if (get().activeObject === name) {
       const next = objectsOf(schema)[0]
@@ -602,22 +694,24 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
     }
   },
 
-  async addRow(values) {
+  async addRow(values, objectName) {
     const { project, activeDbId, activeObject } = get()
-    if (!project || !activeDbId || !activeObject) return
+    const object = objectName ?? activeObject
+    if (!project || !activeDbId || !object) return
     await window.ptnotes.database.insertRow(project, activeDbId, {
-      object: activeObject,
+      object,
       values
     })
     await get().refreshQuery()
     await get().refreshDatabases()
   },
 
-  async updateRow(key, values) {
+  async updateRow(key, values, objectName) {
     const { project, activeDbId, activeObject } = get()
-    if (!project || !activeDbId || !activeObject) return
+    const object = objectName ?? activeObject
+    if (!project || !activeDbId || !object) return
     await window.ptnotes.database.updateRow(project, activeDbId, {
-      object: activeObject,
+      object,
       key,
       values
     })
@@ -625,14 +719,17 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
     await get().refreshDatabases()
   },
 
-  async deleteRow(key) {
+  async deleteRow(key, objectName) {
     const { project, activeDbId, activeObject, page, result } = get()
-    if (!project || !activeDbId || !activeObject) return
+    const object = objectName ?? activeObject
+    if (!project || !activeDbId || !object) return
     await window.ptnotes.database.deleteRow(project, activeDbId, {
-      object: activeObject,
+      object,
       key
     })
-    if (page > 0 && result && result.rows.length === 1) set({ page: page - 1 })
+    if (page > 0 && activeObject === object && result && result.rows.length === 1) {
+      set({ page: page - 1 })
+    }
     await get().refreshQuery()
     await get().refreshDatabases()
   }

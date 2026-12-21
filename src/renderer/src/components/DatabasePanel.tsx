@@ -3,6 +3,7 @@ import {
   mdiConsole,
   mdiContentSaveOutline,
   mdiDatabase,
+  mdiFormSelect,
   mdiPencilOutline,
   mdiPlus,
   mdiRefresh,
@@ -17,6 +18,7 @@ import { ConfirmModal, PromptModal } from './Modal'
 import { MdiIcon } from './MdiIcon'
 import { NewTableModal } from './DatabaseNewTableModal'
 import { ViewModal } from './DatabaseViewModal'
+import { FormModal } from './DatabaseFormModal'
 
 export function DatabasePanel(): React.JSX.Element {
   const activeProject = useAppStore((s) => s.activeProject)
@@ -36,8 +38,11 @@ export function DatabasePanel(): React.JSX.Element {
   const consoleOpen = useDatabaseStore((s) => s.consoleOpen)
   const savedQueries = useDatabaseStore((s) => s.savedQueries)
   const sqlLoadedQueryId = useDatabaseStore((s) => s.sqlLoadedQueryId)
+  const forms = useDatabaseStore((s) => s.forms)
+  const activeFormId = useDatabaseStore((s) => s.activeFormId)
   const openConsole = useDatabaseStore((s) => s.openConsole)
   const loadSavedQuery = useDatabaseStore((s) => s.loadSavedQuery)
+  const selectForm = useDatabaseStore((s) => s.selectForm)
 
   const [createOpen, setCreateOpen] = useState(false)
   const [createError, setCreateError] = useState('')
@@ -46,6 +51,7 @@ export function DatabasePanel(): React.JSX.Element {
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [newTableOpen, setNewTableOpen] = useState(false)
   const [newViewOpen, setNewViewOpen] = useState(false)
+  const [newFormOpen, setNewFormOpen] = useState(false)
   const [actionError, setActionError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -242,6 +248,32 @@ export function DatabasePanel(): React.JSX.Element {
               </div>
             ))}
             <div className="db-section-head">
+              <span>Forms</span>
+              <span className="db-section-actions">
+                <span className="db-section-count">{forms.length}</span>
+                <button
+                  className="icon-btn small"
+                  title="New form"
+                  onClick={() => setNewFormOpen(true)}
+                >
+                  <MdiIcon path={mdiPlus} size={14} />
+                </button>
+              </span>
+            </div>
+            {forms.length === 0 && <div className="db-section-empty">No forms</div>}
+            {forms.map((form) => (
+              <div
+                key={form.id}
+                className={`note-item db-object-item ${!consoleOpen && activeFormId === form.id ? 'active' : ''}`}
+                onClick={() => void selectForm(form.id)}
+                title={`Form bound to ${form.object}`}
+              >
+                <MdiIcon path={mdiFormSelect} size={15} />
+                <span className="note-item-title">{form.name}</span>
+                <span className="db-object-cols">{form.fields.length}</span>
+              </div>
+            ))}
+            <div className="db-section-head">
               <span>Saved Queries</span>
               <span className="db-section-count">{savedQueries.length}</span>
             </div>
@@ -295,6 +327,7 @@ export function DatabasePanel(): React.JSX.Element {
       )}
       {newTableOpen && <NewTableModal onClose={() => setNewTableOpen(false)} />}
       {newViewOpen && <ViewModal onClose={() => setNewViewOpen(false)} />}
+      {newFormOpen && <FormModal onClose={() => setNewFormOpen(false)} />}
     </div>
   )
 }

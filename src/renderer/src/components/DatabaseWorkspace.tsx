@@ -27,6 +27,7 @@ import { EditTableModal, NewTableModal } from './DatabaseNewTableModal'
 import { RowModal, type RowEditTarget } from './DatabaseRowModal'
 import { DatabaseSqlConsole } from './DatabaseSqlConsole'
 import { ViewModal } from './DatabaseViewModal'
+import { FormRunner } from './DatabaseFormRunner'
 
 function cellDisplay(
   cell: DatabaseCell,
@@ -282,6 +283,8 @@ export function DatabaseWorkspace(): React.JSX.Element {
   const loadingDatabases = useDatabaseStore((s) => s.loadingDatabases)
   const loadingSchema = useDatabaseStore((s) => s.loadingSchema)
   const consoleOpen = useDatabaseStore((s) => s.consoleOpen)
+  const forms = useDatabaseStore((s) => s.forms)
+  const activeFormId = useDatabaseStore((s) => s.activeFormId)
   const error = useDatabaseStore((s) => s.error)
   const refreshSchema = useDatabaseStore((s) => s.refreshSchema)
   const refreshQuery = useDatabaseStore((s) => s.refreshQuery)
@@ -348,6 +351,28 @@ export function DatabaseWorkspace(): React.JSX.Element {
     return <DatabaseSqlConsole />
   }
 
+  if (activeFormId) {
+    const activeForm = forms.find((f) => f.id === activeFormId) ?? null
+    if (activeForm) {
+      const formObject =
+        [...schema.tables, ...schema.views].find((o) => o.name === activeForm.object) ?? null
+      const formKey = `${activeForm.id}:${activeForm.updatedAt}:${activeForm.object}:${
+        formObject?.columns.map((c) => `${c.name}:${c.type}`).join('|') ?? ''
+      }`
+      return <FormRunner key={formKey} form={activeForm} />
+    }
+    return (
+      <div className="db-workspace db-workspace-empty">
+        <div className="empty-state">
+          <p>This form no longer exists.</p>
+          <button className="btn" onClick={() => void refreshSchema()}>
+            Refresh
+          </button>
+        </div>
+      </div>
+    )
+  }
+
   if (!object) {
     return (
       <div className="db-workspace db-workspace-empty">
@@ -356,7 +381,7 @@ export function DatabaseWorkspace(): React.JSX.Element {
           <p>
             {schema.tables.length === 0 && schema.views.length === 0
               ? 'This database has no tables yet.'
-              : 'Select a table or view from the sidebar.'}
+              : 'Select a table, view, or form from the sidebar.'}
           </p>
           {schema.tables.length === 0 && schema.views.length === 0 && (
             <div className="db-empty-actions">

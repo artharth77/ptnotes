@@ -12780,3 +12780,181 @@ li.activity-item:hover {
   line-height: 1.5;
   resize: vertical;
 }
+
+/* Data forms */
+
+.db-badge.form {
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+  color: var(--ok);
+}
+
+.db-form-header-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.db-form-workspace {
+  background: var(--bg);
+}
+
+.db-form-toolbar-title {
+  font-size: 12px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.db-form-dirty {
+  font-size: 12px;
+  color: var(--warn);
+  white-space: nowrap;
+}
+
+.db-form-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px;
+}
+
+.db-form-card {
+  max-width: 1000px;
+  margin: 0 auto;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-elev);
+}
+
+.db-form-missing {
+  max-width: 560px;
+  text-align: center;
+}
+
+.db-form-missing p:first-child {
+  margin: 0 0 6px;
+  font-size: 13.5px;
+  color: var(--text);
+}
+
+.db-form-loading {
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.db-form-warning {
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.db-form-grid {
+  display: grid;
+  gap: 12px 16px;
+  align-items: start;
+}
+
+.db-form-field {
+  min-width: 0;
+}
+
+.db-form-field .text-field,
+.db-form-field .db-select {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.db-form-textarea {
+  min-height: 88px;
+}
+
+.modal.db-form-modal {
+  display: flex;
+  flex-direction: column;
+  width: 760px;
+  max-width: calc(100vw - 40px);
+  max-height: calc(100vh - 32px);
+}
+
+.modal.db-form-modal .modal-body {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.db-form-modal-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 140px;
+  gap: 12px;
+}
+
+.db-form-modal-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.db-form-modal-col .text-field,
+.db-form-modal-col .db-select {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.db-form-fields-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.db-form-fields-head,
+.db-form-field-row {
+  display: grid;
+  grid-template-columns: 30px minmax(120px, 0.9fr) minmax(160px, 1.3fr) 98px;
+  gap: 6px;
+  align-items: center;
+}
+
+.db-form-fields-head {
+  padding-right: 4px;
+  font-size: 11px;
+  color: var(--text-faint);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.db-form-fields-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 42vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.db-form-field-row input[type='checkbox'] {
+  justify-self: center;
+  margin: 0;
+}
+
+.db-form-field-row .text-field,
+.db-form-field-row .db-select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 5px 7px;
+  font-size: 12.5px;
+}
+
+.db-form-field-column {
+  overflow: hidden;
+  font-size: 12.5px;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

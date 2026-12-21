@@ -10,6 +10,7 @@ import type {
   DatabaseSaveViewInput,
   DatabaseUpdateRowInput
 } from '@shared/database'
+import type { DatabaseSaveFormInput } from '@shared/databaseForms'
 
 export function registerDatabaseIpc(store: DatabaseStore): void {
   rpc.handle('database:list', async (_e: InvokeCtx, project: string) =>
@@ -89,5 +90,18 @@ export function registerDatabaseIpc(store: DatabaseStore): void {
     'database:deleteView',
     async (_e: InvokeCtx, project: string, id: string, name: string) =>
       store.deleteView(project, id, name)
+  )
+  rpc.handle('database:listForms', async (_e: InvokeCtx, project: string, id: string) =>
+    store.listForms(project, id)
+  )
+  rpc.handle(
+    'database:saveForm',
+    async (_e: InvokeCtx, project: string, id: string, input: DatabaseSaveFormInput) =>
+      store.saveForm(project, id, input)
+  )
+  rpc.handle(
+    'database:deleteForm',
+    async (_e: InvokeCtx, project: string, id: string, formId: string) =>
+      store.deleteForm(project, id, formId)
   )
 }

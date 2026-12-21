@@ -25,6 +25,12 @@ import {
   validateDatabaseId,
   validateDatabaseIdentifier
 } from '../src/shared/database'
+import {
+  normalizeFormColumns,
+  normalizeFormLayout,
+  parseStoredFormLayout,
+  serializeFormLayout
+} from '../src/shared/databaseForms'
 import { DatabaseStore } from '../src/main/database/store'
 import { installAuthorizer } from '../src/main/database/executor'
 
@@ -379,6 +385,68 @@ assert.equal(
 assert.equal(
   friendlyDatabaseError('FOREIGN KEY constraint failed'),
   'This change conflicts with a related record.'
+)
+
+// ---- forms layout helpers ----
+
+const formLayoutObject = {
+  name: 'people',
+  kind: 'table' as const,
+  columns: [
+    {
+      name: 'id',
+      type: 'INTEGER',
+      logicalType: 'integer' as const,
+      notNull: true,
+      defaultValue: null,
+      primaryKey: true,
+      primaryKeyOrder: 1,
+      autoIncrement: true,
+      unique: false
+    },
+    {
+      name: 'name',
+      type: 'TEXT',
+      logicalType: 'text' as const,
+      notNull: false,
+      defaultValue: null,
+      primaryKey: false,
+      primaryKeyOrder: 0,
+      autoIncrement: false,
+      unique: false
+    }
+  ],
+  primaryKey: ['id'],
+  withoutRowid: false,
+  editable: true,
+  rowidName: 'rowid'
+}
+assert.equal(normalizeFormColumns(2), 2)
+assert.throws(() => normalizeFormColumns(4), /1, 2, or 3/)
+const formLayout = normalizeFormLayout(
+  {
+    columns: 2,
+    fields: [
+      { column: 'name', label: ' Full Name ', span: 5 },
+      { column: 'id', span: 0 }
+    ]
+  },
+  formLayoutObject
+)
+assert.equal(formLayout.columns, 2)
+assert.deepEqual(formLayout.fields, [
+  { column: 'name', label: 'Full Name', span: 2 },
+  { column: 'id', label: 'id', span: 1 }
+])
+assert.deepEqual(parseStoredFormLayout(serializeFormLayout(formLayout)), formLayout)
+assert.throws(() => normalizeFormLayout({ fields: [] }, formLayoutObject), /at least one field/)
+assert.throws(
+  () => normalizeFormLayout({ fields: [{ column: 'missing' }] }, formLayoutObject),
+  /Column not found/
+)
+assert.throws(
+  () => normalizeFormLayout({ fields: [{ column: 'id' }, { column: 'id' }] }, formLayoutObject),
+  /more than once/
 )
 
 // ---- authorizer ----
@@ -1033,6 +1101,150 @@ try {
   assert.equal(baseViewAfterRename.rows[0][1], 'Base row')
   await store.deleteView(project, created.id, 'view_base_view')
   await store.deleteTable(project, created.id, 'view_base_renamed')
+
+  // Forms are stored in the database file and follow table/view renames.
+  assert.deepEqual(await store.listForms(project, created.id), [])
+  await store.createTable(project, created.id, {
+    name: 'form_target',
+    columns: [
+      { name: 'id', type: 'integer', primaryKey: true, autoIncrement: true },
+      { name: 'title', type: 'text' },
+      { name: 'active', type: 'boolean', defaultValue: '1' },
+      { name: 'body', type: 'longtext' }
+    ]
+  })
+  await store.insertRow(project, created.id, {
+    object: 'form_target',
+    values: { title: 'Alpha', active: true, body: 'Details' }
+  })
+  await store.saveView(project, created.id, {
+    name: 'form_target_view',
+    select: 'SELECT id, title FROM form_target'
+  })
+  const savedForms = await store.saveForm(project, created.id, {
+    name: 'Target Details',
+    object: 'form_target',
+    columns: 2,
+    fields: [{ column: 'title', label: 'Title', span: 2 }, { column: 'active' }, { column: 'body' }]
+  })
+  assert.equal(savedForms.length, 1)
+  const targetForm = savedForms[0]
+  assert.equal(targetForm.name, 'Target Details')
+  assert.equal(targetForm.object, 'form_target')
+  assert.equal(targetForm.columns, 2)
+  assert.deepEqual(targetForm.fields, [
+    { column: 'title', label: 'Title', span: 2 },
+    { column: 'active', label: 'active', span: 1 },
+    { column: 'body', label: 'body', span: 1 }
+  ])
+  await assert.rejects(
+    () =>
+      store.saveForm(project, created.id, {
+        name: 'target details',
+        object: 'form_target',
+        fields: [{ column: 'title' }]
+      }),
+    /already exists/
+  )
+  await assert.rejects(
+    () =>
+      store.saveForm(project, created.id, {
+        name: 'Bad Object',
+        object: 'missing_table',
+        fields: [{ column: 'title' }]
+      }),
+    /Table or view not found/
+  )
+  await assert.rejects(
+    () =>
+      store.saveForm(project, created.id, {
+        name: 'Bad Field',
+        object: 'form_target',
+        fields: [{ column: 'missing_column' }]
+      }),
+    /Column not found/
+  )
+  const editedForms = await store.saveForm(project, created.id, {
+    id: targetForm.id,
+    name: 'Target Form',
+    object: 'form_target',
+    columns: 1,
+    fields: [{ column: 'title', label: 'Name', span: 3 }]
+  })
+  assert.equal(editedForms.length, 1)
+  assert.equal(editedForms[0].id, targetForm.id)
+  assert.equal(editedForms[0].name, 'Target Form')
+  assert.equal(editedForms[0].columns, 1)
+  assert.deepEqual(editedForms[0].fields, [{ column: 'title', label: 'Name', span: 1 }])
+  assert.equal(editedForms[0].createdAt, targetForm.createdAt)
+
+  const withViewForm = await store.saveForm(project, created.id, {
+    name: 'View Form',
+    object: 'form_target_view',
+    fields: [{ column: 'title', label: 'Title' }]
+  })
+  assert.equal(withViewForm.length, 2)
+
+  const renamedFormSchema = await store.alterTable(project, created.id, {
+    object: 'form_target',
+    name: 'form_target_renamed',
+    columns: [
+      {
+        name: 'id',
+        type: 'integer',
+        primaryKey: true,
+        notNull: true,
+        autoIncrement: true,
+        sourceName: 'id'
+      },
+      { name: 'title', type: 'text', sourceName: 'title' },
+      { name: 'active', type: 'boolean', defaultValue: '1', sourceName: 'active' },
+      { name: 'body', type: 'longtext', sourceName: 'body' }
+    ]
+  })
+  assert.ok(findDatabaseObject(renamedFormSchema, 'form_target_renamed'))
+  const afterTableRenameForms = await store.listForms(project, created.id)
+  assert.equal(
+    afterTableRenameForms.find((f) => f.id === targetForm.id)?.object,
+    'form_target_renamed'
+  )
+  const renamedViewSchema = await store.saveView(project, created.id, {
+    object: 'form_target_view',
+    name: 'form_target_view_renamed',
+    select: 'SELECT id, title FROM form_target_renamed'
+  })
+  assert.ok(findDatabaseObject(renamedViewSchema, 'form_target_view_renamed'))
+  const afterViewRenameForms = await store.listForms(project, created.id)
+  assert.equal(
+    afterViewRenameForms.find((f) => f.name === 'View Form')?.object,
+    'form_target_view_renamed'
+  )
+  const rowsViaView = await store.query(project, created.id, {
+    object: 'form_target_view_renamed'
+  })
+  assert.equal(rowsViaView.total, 1)
+
+  const withTempForm = await store.saveForm(project, created.id, {
+    name: 'Temp Form',
+    object: 'form_target_renamed',
+    fields: [{ column: 'title' }]
+  })
+  assert.equal(withTempForm.length, 3)
+  const tempForm = withTempForm.find((f) => f.name === 'Temp Form')
+  assert.ok(tempForm)
+  assert.equal((await store.deleteForm(project, created.id, tempForm.id)).length, 2)
+  await store.deleteView(project, created.id, 'form_target_view_renamed')
+  const afterViewDeleteForms = await store.listForms(project, created.id)
+  assert.deepEqual(
+    afterViewDeleteForms.map((f) => f.name),
+    ['Target Form']
+  )
+  await store.deleteTable(project, created.id, 'form_target_renamed')
+  assert.deepEqual(await store.listForms(project, created.id), [])
+  await assert.rejects(
+    () => store.runSql(project, created.id, 'SELECT * FROM _ptnotes_forms'),
+    /prohibited|not authorized/
+  )
 
   // Deleting a row by primary key removes only that row.
   assert.equal(await store.deleteRow(project, created.id, { object: 'people', key: [2] }), 1)

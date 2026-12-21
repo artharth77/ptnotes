@@ -31,6 +31,13 @@ import {
   type DatabaseSqlParam,
   type DatabaseSqlResult
 } from '@shared/database'
+import {
+  normalizeFormLayout,
+  parseStoredFormLayout,
+  serializeFormLayout,
+  type DatabaseForm,
+  type DatabaseSaveFormInput
+} from '@shared/databaseForms'
 import type { DatabaseOp } from './protocol'
 
 const READ_ONLY_PRAGMAS = new Set([
@@ -233,6 +240,7 @@ function metaCounts(db: DatabaseSync): { tableCount: number; viewCount: number }
 }
 
 const SAVED_QUERY_TABLE = '_ptnotes_queries'
+const FORMS_TABLE = '_ptnotes_forms'
 
 function savedQueryTableExists(db: DatabaseSync): boolean {
   const row = db
@@ -316,6 +324,121 @@ function deleteSavedQuery(db: DatabaseSync, id: string): DatabaseSavedQuery[] {
   return listSavedQueries(db)
 }
 
+interface FormRow {
+  id: string
+  name: string
+  object_name: string
+  layout: string
+  created_at: number | bigint
+  updated_at: number | bigint
+}
+
+function formsTableExists(db: DatabaseSync): boolean {
+  const row = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(FORMS_TABLE) as unknown as { name?: string } | undefined
+  return !!row
+}
+
+function ensureFormsTable(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS ${quoteIdent(FORMS_TABLE)} (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+  object_name TEXT NOT NULL,
+  layout TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+)`)
+}
+
+function mapStoredForm(row: FormRow): DatabaseForm {
+  const layout = parseStoredFormLayout(row.layout)
+  return {
+    id: row.id,
+    name: row.name,
+    object: row.object_name,
+    columns: layout.columns,
+    fields: layout.fields,
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at)
+  }
+}
+
+function listForms(db: DatabaseSync): DatabaseForm[] {
+  if (!formsTableExists(db)) return []
+  const rows = db
+    .prepare(
+      `SELECT id, name, object_name, layout, created_at, updated_at FROM ${quoteIdent(FORMS_TABLE)} ORDER BY name COLLATE NOCASE`
+    )
+    .all() as unknown as FormRow[]
+  return rows.map(mapStoredForm)
+}
+
+function saveFormInPlace(
+  db: DatabaseSync,
+  dbId: string,
+  input: DatabaseSaveFormInput
+): DatabaseForm[] {
+  const schema = loadSchema(db, dbId)
+  const objectName = String(input.object ?? '').trim()
+  const object = findDatabaseObject(schema, objectName)
+  if (!object) throw new Error(`Table or view not found: ${objectName}`)
+  const name = validateDatabaseIdentifier(String(input.name ?? ''), 'Form name')
+  const layout = normalizeFormLayout(input, object)
+  const layoutJson = serializeFormLayout(layout)
+  const requestedId = String(input.id ?? '').trim()
+  ensureFormsTable(db)
+  const existingByName = db
+    .prepare(`SELECT id FROM ${quoteIdent(FORMS_TABLE)} WHERE name = ? COLLATE NOCASE AND id <> ?`)
+    .get(name, requestedId) as unknown as { id?: string } | undefined
+  if (existingByName) {
+    throw new Error(`A form named "${name}" already exists.`)
+  }
+  const now = Date.now()
+  if (requestedId) {
+    const info = db
+      .prepare(
+        `UPDATE ${quoteIdent(FORMS_TABLE)} SET name = ?, object_name = ?, layout = ?, updated_at = ? WHERE id = ?`
+      )
+      .run(name, object.name, layoutJson, now, requestedId)
+    if (Number(info.changes) === 0) throw new Error('Form not found.')
+  } else {
+    db.prepare(
+      `INSERT INTO ${quoteIdent(FORMS_TABLE)} (id, name, object_name, layout, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`
+    ).run(randomUUID(), name, object.name, layoutJson, now, now)
+  }
+  return listForms(db)
+}
+
+function deleteFormInPlace(db: DatabaseSync, id: string): DatabaseForm[] {
+  const clean = String(id ?? '').trim()
+  if (!clean) throw new Error('Form not found.')
+  if (!formsTableExists(db)) throw new Error('Form not found.')
+  db.prepare(`DELETE FROM ${quoteIdent(FORMS_TABLE)} WHERE id = ?`).run(clean)
+  return listForms(db)
+}
+
+function updateFormsBoundObject(db: DatabaseSync, oldName: string, newName: string | null): void {
+  if (!formsTableExists(db)) return
+  if (newName === null) {
+    db.prepare(`DELETE FROM ${quoteIdent(FORMS_TABLE)} WHERE object_name = ?`).run(oldName)
+  } else {
+    db.prepare(`UPDATE ${quoteIdent(FORMS_TABLE)} SET object_name = ? WHERE object_name = ?`).run(
+      newName,
+      oldName
+    )
+  }
+}
+
+function withInternalAccess<T>(db: DatabaseSync, fn: () => T): T {
+  db.setAuthorizer(null)
+  try {
+    return fn()
+  } finally {
+    installAuthorizer(db)
+  }
+}
+
 function runSqlStatement(db: DatabaseSync, sql: string): DatabaseSqlResult {
   const statement = normalizeSqlStatement(sql)
   const hasWrite = isPotentiallyWriteSql(statement)
@@ -366,6 +489,9 @@ function saveViewInPlace(
   try {
     if (oldObj) db.exec(`DROP VIEW ${quoteIdent(oldObj.name)}`)
     db.exec(createSql)
+    if (oldObj && oldObj.name !== newName) {
+      withInternalAccess(db, () => updateFormsBoundObject(db, oldObj.name, newName))
+    }
     db.exec('COMMIT')
     committed = true
   } finally {
@@ -387,6 +513,7 @@ function deleteViewInPlace(db: DatabaseSync, dbId: string, name: string): Databa
   if (!obj) throw new Error(`View not found: ${wanted}`)
   if (obj.kind !== 'view') throw new Error('Only views can be deleted here.')
   db.exec(`DROP VIEW ${quoteIdent(obj.name)}`)
+  withInternalAccess(db, () => updateFormsBoundObject(db, obj.name, null))
   return loadSchema(db, dbId)
 }
 
@@ -531,6 +658,9 @@ function alterTableInPlace(
     if (fkProblems.length > 0) {
       throw new Error('This change would break a relationship between tables.')
     }
+    if (newName !== oldObj.name) {
+      withInternalAccess(db, () => updateFormsBoundObject(db, oldObj.name, newName))
+    }
     db.exec('COMMIT')
     committed = true
   } finally {
@@ -561,18 +691,24 @@ export function executeDatabaseOp(dbPath: string, op: DatabaseOp): unknown {
     }
   }
 
-  const internalQueryOp =
-    op.kind === 'queriesList' || op.kind === 'saveQuery' || op.kind === 'deleteQuery'
+  const internalOp =
+    op.kind === 'queriesList' ||
+    op.kind === 'saveQuery' ||
+    op.kind === 'deleteQuery' ||
+    op.kind === 'formsList' ||
+    op.kind === 'saveForm' ||
+    op.kind === 'deleteForm'
   const sqlReadOnly = op.kind === 'sql' && !isPotentiallyWriteSql(op.sql)
   const readOnly =
     op.kind === 'meta' ||
     op.kind === 'schema' ||
     op.kind === 'query' ||
     op.kind === 'queriesList' ||
+    op.kind === 'formsList' ||
     sqlReadOnly
   const db = openConfigured(dbPath, { readOnly, foreignKeys: op.kind !== 'alterTable' })
   try {
-    if (!internalQueryOp) installAuthorizer(db)
+    if (!internalOp) installAuthorizer(db)
     try {
       switch (op.kind) {
         case 'meta':
@@ -671,6 +807,7 @@ export function executeDatabaseOp(dbPath: string, op: DatabaseOp): unknown {
           if (!object) throw new Error(`Table or view not found: ${wanted}`)
           if (object.kind !== 'table') throw new Error('Only tables can be deleted here.')
           db.exec(`DROP TABLE ${quoteIdent(object.name)}`)
+          withInternalAccess(db, () => updateFormsBoundObject(db, object.name, null))
           return loadSchema(db, dbId)
         }
         case 'sql':
@@ -685,6 +822,12 @@ export function executeDatabaseOp(dbPath: string, op: DatabaseOp): unknown {
           return saveViewInPlace(db, dbId, op.input)
         case 'deleteView':
           return deleteViewInPlace(db, dbId, op.name)
+        case 'formsList':
+          return listForms(db)
+        case 'saveForm':
+          return saveFormInPlace(db, dbId, op.input)
+        case 'deleteForm':
+          return deleteFormInPlace(db, op.id)
         default:
           return null
       }

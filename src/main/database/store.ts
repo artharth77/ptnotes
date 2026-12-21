@@ -20,6 +20,7 @@ import {
   type DatabaseSqlResult,
   type DatabaseUpdateRowInput
 } from '@shared/database'
+import type { DatabaseForm, DatabaseSaveFormInput } from '@shared/databaseForms'
 import { runDatabaseOp } from './runner'
 
 const MAX_BACKUPS_PER_DATABASE = 10
@@ -289,5 +290,24 @@ export class DatabaseStore {
     await this.createBackup(project, clean, `delete-view-${String(name ?? 'view')}`)
     const path = this.dbPath(project, clean)
     return (await runDatabaseOp(path, { kind: 'deleteView', name })) as DatabaseSchema
+  }
+
+  async listForms(project: string, id: string): Promise<DatabaseForm[]> {
+    const path = await this.requireDb(project, id)
+    return (await runDatabaseOp(path, { kind: 'formsList' })) as DatabaseForm[]
+  }
+
+  async saveForm(
+    project: string,
+    id: string,
+    input: DatabaseSaveFormInput
+  ): Promise<DatabaseForm[]> {
+    const path = await this.requireDb(project, id)
+    return (await runDatabaseOp(path, { kind: 'saveForm', input })) as DatabaseForm[]
+  }
+
+  async deleteForm(project: string, id: string, formId: string): Promise<DatabaseForm[]> {
+    const path = await this.requireDb(project, id)
+    return (await runDatabaseOp(path, { kind: 'deleteForm', id: formId })) as DatabaseForm[]
   }
 }

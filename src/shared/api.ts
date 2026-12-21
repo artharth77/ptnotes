@@ -86,6 +86,7 @@ import type {
   DatabaseSqlResult,
   DatabaseUpdateRowInput
 } from './database'
+import type { DatabaseForm, DatabaseSaveFormInput } from './databaseForms'
 import type { ScheduleJobEvent } from './scheduleJobs'
 
 /** Which runtime the API is served by: the Electron preload or the web bridge. */
@@ -466,7 +467,16 @@ export function createApi(t: Transport) {
         input: DatabaseSaveViewInput
       ): Promise<DatabaseSchema> => invoke('database:saveView', project, id, input),
       deleteView: (project: string, id: string, name: string): Promise<DatabaseSchema> =>
-        invoke('database:deleteView', project, id, name)
+        invoke('database:deleteView', project, id, name),
+      listForms: (project: string, id: string): Promise<DatabaseForm[]> =>
+        invoke('database:listForms', project, id),
+      saveForm: (
+        project: string,
+        id: string,
+        input: DatabaseSaveFormInput
+      ): Promise<DatabaseForm[]> => invoke('database:saveForm', project, id, input),
+      deleteForm: (project: string, id: string, formId: string): Promise<DatabaseForm[]> =>
+        invoke('database:deleteForm', project, id, formId)
     },
 
     gallery: {

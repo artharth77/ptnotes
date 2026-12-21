@@ -8,6 +8,7 @@ import type {
   DatabaseSaveViewInput,
   DatabaseUpdateRowInput
 } from '@shared/database'
+import type { DatabaseSaveFormInput } from '@shared/databaseForms'
 
 export type DatabaseOp =
   | { kind: 'init' }
@@ -26,6 +27,9 @@ export type DatabaseOp =
   | { kind: 'deleteQuery'; id: string }
   | { kind: 'saveView'; input: DatabaseSaveViewInput }
   | { kind: 'deleteView'; name: string }
+  | { kind: 'formsList' }
+  | { kind: 'saveForm'; input: DatabaseSaveFormInput }
+  | { kind: 'deleteForm'; id: string }
 
 export interface DatabaseExecRequest {
   type: 'exec'
