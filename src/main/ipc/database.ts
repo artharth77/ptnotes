@@ -6,6 +6,8 @@ import type {
   DatabaseDeleteRowInput,
   DatabaseInsertRowInput,
   DatabaseQueryRequest,
+  DatabaseSaveQueryInput,
+  DatabaseSaveViewInput,
   DatabaseUpdateRowInput
 } from '@shared/database'
 
@@ -61,5 +63,31 @@ export function registerDatabaseIpc(store: DatabaseStore): void {
     'database:deleteRow',
     async (_e: InvokeCtx, project: string, id: string, input: DatabaseDeleteRowInput) =>
       store.deleteRow(project, id, input)
+  )
+  rpc.handle('database:runSql', async (_e: InvokeCtx, project: string, id: string, sql: string) =>
+    store.runSql(project, id, sql)
+  )
+  rpc.handle('database:listQueries', async (_e: InvokeCtx, project: string, id: string) =>
+    store.listQueries(project, id)
+  )
+  rpc.handle(
+    'database:saveQuery',
+    async (_e: InvokeCtx, project: string, id: string, input: DatabaseSaveQueryInput) =>
+      store.saveQuery(project, id, input)
+  )
+  rpc.handle(
+    'database:deleteQuery',
+    async (_e: InvokeCtx, project: string, id: string, queryId: string) =>
+      store.deleteQuery(project, id, queryId)
+  )
+  rpc.handle(
+    'database:saveView',
+    async (_e: InvokeCtx, project: string, id: string, input: DatabaseSaveViewInput) =>
+      store.saveView(project, id, input)
+  )
+  rpc.handle(
+    'database:deleteView',
+    async (_e: InvokeCtx, project: string, id: string, name: string) =>
+      store.deleteView(project, id, name)
   )
 }

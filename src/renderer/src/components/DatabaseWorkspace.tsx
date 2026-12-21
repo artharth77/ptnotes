@@ -25,6 +25,8 @@ import { ConfirmModal } from './Modal'
 import { MdiIcon } from './MdiIcon'
 import { EditTableModal, NewTableModal } from './DatabaseNewTableModal'
 import { RowModal, type RowEditTarget } from './DatabaseRowModal'
+import { DatabaseSqlConsole } from './DatabaseSqlConsole'
+import { ViewModal } from './DatabaseViewModal'
 
 function cellDisplay(
   cell: DatabaseCell,
@@ -279,18 +281,23 @@ export function DatabaseWorkspace(): React.JSX.Element {
   const activeObject = useDatabaseStore((s) => s.activeObject)
   const loadingDatabases = useDatabaseStore((s) => s.loadingDatabases)
   const loadingSchema = useDatabaseStore((s) => s.loadingSchema)
+  const consoleOpen = useDatabaseStore((s) => s.consoleOpen)
   const error = useDatabaseStore((s) => s.error)
   const refreshSchema = useDatabaseStore((s) => s.refreshSchema)
   const refreshQuery = useDatabaseStore((s) => s.refreshQuery)
   const deleteTable = useDatabaseStore((s) => s.deleteTable)
   const deleteRow = useDatabaseStore((s) => s.deleteRow)
+  const deleteView = useDatabaseStore((s) => s.deleteView)
 
   const [addRowOpen, setAddRowOpen] = useState(false)
   const [editTarget, setEditTarget] = useState<RowEditTarget | null>(null)
   const [deleteRowKey, setDeleteRowKey] = useState<DatabaseSqlParam[] | null>(null)
   const [newTableOpen, setNewTableOpen] = useState(false)
+  const [newViewOpen, setNewViewOpen] = useState(false)
   const [editTableOpen, setEditTableOpen] = useState(false)
+  const [editViewOpen, setEditViewOpen] = useState(false)
   const [deleteTableOpen, setDeleteTableOpen] = useState(false)
+  const [deleteViewOpen, setDeleteViewOpen] = useState(false)
   const [actionError, setActionError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -337,6 +344,10 @@ export function DatabaseWorkspace(): React.JSX.Element {
     )
   }
 
+  if (consoleOpen) {
+    return <DatabaseSqlConsole />
+  }
+
   if (!object) {
     return (
       <div className="db-workspace db-workspace-empty">
@@ -348,12 +359,18 @@ export function DatabaseWorkspace(): React.JSX.Element {
               : 'Select a table or view from the sidebar.'}
           </p>
           {schema.tables.length === 0 && schema.views.length === 0 && (
-            <button className="btn primary" onClick={() => setNewTableOpen(true)}>
-              <MdiIcon path={mdiPlus} size={15} /> New Table
-            </button>
+            <div className="db-empty-actions">
+              <button className="btn primary" onClick={() => setNewTableOpen(true)}>
+                <MdiIcon path={mdiPlus} size={15} /> New Table
+              </button>
+              <button className="btn" onClick={() => setNewViewOpen(true)}>
+                <MdiIcon path={mdiTableEye} size={15} /> New View
+              </button>
+            </div>
           )}
         </div>
         {newTableOpen && <NewTableModal onClose={() => setNewTableOpen(false)} />}
+        {newViewOpen && <ViewModal onClose={() => setNewViewOpen(false)} />}
       </div>
     )
   }
@@ -384,6 +401,21 @@ export function DatabaseWorkspace(): React.JSX.Element {
       setDeleteTableOpen(false)
     } catch (e) {
       setDeleteTableOpen(false)
+      setActionError(friendlyError(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function confirmDeleteView(): Promise<void> {
+    if (!object || busy) return
+    setBusy(true)
+    setActionError('')
+    try {
+      await deleteView(object.name)
+      setDeleteViewOpen(false)
+    } catch (e) {
+      setDeleteViewOpen(false)
       setActionError(friendlyError(e))
     } finally {
       setBusy(false)
@@ -427,6 +459,20 @@ export function DatabaseWorkspace(): React.JSX.Element {
               <MdiIcon path={mdiTrashCanOutline} size={14} /> Delete table
             </button>
           )}
+          {object.kind === 'view' && (
+            <button className="btn small" title="Edit view" onClick={() => setEditViewOpen(true)}>
+              <MdiIcon path={mdiPencilOutline} size={14} /> Edit view
+            </button>
+          )}
+          {object.kind === 'view' && (
+            <button
+              className="btn small danger"
+              title="Delete view"
+              onClick={() => setDeleteViewOpen(true)}
+            >
+              <MdiIcon path={mdiTrashCanOutline} size={14} /> Delete view
+            </button>
+          )}
           {!readOnly && (
             <button className="btn primary small" onClick={() => setAddRowOpen(true)}>
               <MdiIcon path={mdiPlus} size={14} /> Add row
@@ -452,6 +498,7 @@ export function DatabaseWorkspace(): React.JSX.Element {
         />
       )}
       {editTableOpen && <EditTableModal object={object} onClose={() => setEditTableOpen(false)} />}
+      {editViewOpen && <ViewModal view={object} onClose={() => setEditViewOpen(false)} />}
       {deleteRowKey && (
         <ConfirmModal
           title="Delete Row"
@@ -470,6 +517,16 @@ export function DatabaseWorkspace(): React.JSX.Element {
           disabled={busy}
           onClose={() => setDeleteTableOpen(false)}
           onConfirm={() => void confirmDeleteTable()}
+        />
+      )}
+      {deleteViewOpen && (
+        <ConfirmModal
+          title="Delete View"
+          message={`Delete the view "${object.name}"? The underlying tables are not changed. A backup is saved automatically.`}
+          confirmLabel="Delete"
+          disabled={busy}
+          onClose={() => setDeleteViewOpen(false)}
+          onConfirm={() => void confirmDeleteView()}
         />
       )}
     </div>

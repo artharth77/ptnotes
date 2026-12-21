@@ -50,6 +50,8 @@ export interface DatabaseObject {
   editable: boolean
   /** Name usable as row identity when there is no explicit primary key (null when shadowed). */
   rowidName: string | null
+  /** Raw CREATE statement from sqlite_master (null when unavailable). */
+  sql?: string | null
 }
 
 export interface DatabaseSchema {
@@ -156,10 +158,40 @@ export interface DatabaseDeleteRowInput {
   key: DatabaseSqlParam[]
 }
 
+export interface DatabaseSavedQuery {
+  id: string
+  name: string
+  sql: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface DatabaseSaveQueryInput {
+  id?: string | null
+  name: string
+  sql: string
+}
+
+export interface DatabaseSqlResult {
+  columns: string[]
+  rows: DatabaseCell[][]
+  changes: number
+  hasWrite: boolean
+  truncated: boolean
+}
+
+export interface DatabaseSaveViewInput {
+  object?: string | null
+  name: string
+  select: string
+}
+
 export type DatabaseSqlParam = string | number | null
 
 export const DATABASE_QUERY_DEFAULT_LIMIT = 100
 export const DATABASE_QUERY_MAX_LIMIT = 500
+export const DATABASE_SQL_MAX_ROWS = 500
+export const DATABASE_SQL_MAX_LENGTH = 100_000
 
 const RESERVED_PREFIXES = ['sqlite_', '_ptnotes_']
 
@@ -208,6 +240,240 @@ export function validateDatabaseIdentifier(name: string, kind = 'Name'): string 
 
 export function quoteIdent(name: string): string {
   return `"${name.replace(/"/g, '""')}"`
+}
+
+function hasUnquotedSemicolon(sql: string): boolean {
+  let i = 0
+  while (i < sql.length) {
+    const ch = sql[i]
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch
+      i++
+      while (i < sql.length) {
+        if (sql[i] === quote) {
+          if (sql[i + 1] === quote) {
+            i += 2
+            continue
+          }
+          i++
+          break
+        }
+        i++
+      }
+      continue
+    }
+    if (ch === '[') {
+      i++
+      while (i < sql.length) {
+        if (sql[i] === ']') {
+          if (sql[i + 1] === ']') {
+            i += 2
+            continue
+          }
+          i++
+          break
+        }
+        i++
+      }
+      continue
+    }
+    if (ch === '-' && sql[i + 1] === '-') {
+      i += 2
+      while (i < sql.length && sql[i] !== '\n') i++
+      continue
+    }
+    if (ch === '/' && sql[i + 1] === '*') {
+      i += 2
+      while (i < sql.length && !(sql[i] === '*' && sql[i + 1] === '/')) i++
+      i += 2
+      continue
+    }
+    if (ch === ';') return true
+    i++
+  }
+  return false
+}
+
+/** Trim a single SQL statement and reject scripts containing more than one. */
+export function normalizeSqlStatement(raw: string): string {
+  let statement = String(raw ?? '').trim()
+  if (!statement) throw new Error('Enter a SQL statement.')
+  while (statement.endsWith(';')) statement = statement.slice(0, -1).trimEnd()
+  if (!statement) throw new Error('Enter a SQL statement.')
+  if (hasUnquotedSemicolon(statement)) {
+    throw new Error('Run one SQL statement at a time.')
+  }
+  if (statement.length > DATABASE_SQL_MAX_LENGTH) {
+    throw new Error('This SQL statement is too long.')
+  }
+  return statement
+}
+
+function skipSqlSpaceAndComments(sql: string, start: number): number {
+  let i = start
+  while (i < sql.length) {
+    const ch = sql[i]
+    if (/\s/.test(ch)) {
+      i++
+      continue
+    }
+    if (ch === '-' && sql[i + 1] === '-') {
+      i += 2
+      while (i < sql.length && sql[i] !== '\n') i++
+      continue
+    }
+    if (ch === '/' && sql[i + 1] === '*') {
+      i += 2
+      while (i < sql.length && !(sql[i] === '*' && sql[i + 1] === '/')) i++
+      i = Math.min(sql.length, i + 2)
+      continue
+    }
+    break
+  }
+  return i
+}
+
+function skipSqlQuoted(sql: string, start: number): number {
+  const open = sql[start]
+  if (open === '[') {
+    let i = start + 1
+    while (i < sql.length) {
+      if (sql[i] === ']') {
+        if (sql[i + 1] === ']') {
+          i += 2
+          continue
+        }
+        return i + 1
+      }
+      i++
+    }
+    return i
+  }
+  let i = start + 1
+  while (i < sql.length) {
+    if (sql[i] === open) {
+      if (sql[i + 1] === open) {
+        i += 2
+        continue
+      }
+      return i + 1
+    }
+    i++
+  }
+  return i
+}
+
+function readSqlWord(sql: string, start: number): { word: string; end: number } {
+  const i = skipSqlSpaceAndComments(sql, start)
+  let j = i
+  while (j < sql.length && /[A-Za-z_]/.test(sql[j])) j++
+  return { word: sql.slice(i, j).toUpperCase(), end: j }
+}
+
+function skipSqlIdentifier(sql: string, start: number): number {
+  const i = skipSqlSpaceAndComments(sql, start)
+  const ch = sql[i]
+  if (ch === '"' || ch === '`' || ch === '[') return skipSqlQuoted(sql, i)
+  let j = i
+  while (j < sql.length && !/[\s(),]/.test(sql[j])) j++
+  return j
+}
+
+function skipSqlParenthesized(sql: string, start: number): number {
+  let depth = 0
+  let i = start
+  while (i < sql.length) {
+    const ch = sql[i]
+    if (ch === "'" || ch === '"' || ch === '`' || ch === '[') {
+      i = skipSqlQuoted(sql, i)
+      continue
+    }
+    if (ch === '-' && sql[i + 1] === '-') {
+      i += 2
+      while (i < sql.length && sql[i] !== '\n') i++
+      continue
+    }
+    if (ch === '/' && sql[i + 1] === '*') {
+      i += 2
+      while (i < sql.length && !(sql[i] === '*' && sql[i + 1] === '/')) i++
+      i = Math.min(sql.length, i + 2)
+      continue
+    }
+    if (ch === '(') depth++
+    else if (ch === ')') {
+      depth--
+      if (depth === 0) return i + 1
+    }
+    i++
+  }
+  return sql.length
+}
+
+function firstSqlKeyword(sql: string): string {
+  const text = String(sql ?? '')
+  const first = readSqlWord(text, 0)
+  if (first.word !== 'WITH') return first.word
+  let i = first.end
+  const recursive = readSqlWord(text, i)
+  if (recursive.word === 'RECURSIVE') i = recursive.end
+  for (;;) {
+    i = skipSqlIdentifier(text, i)
+    i = skipSqlSpaceAndComments(text, i)
+    if (text[i] === '(') {
+      i = skipSqlParenthesized(text, i)
+      i = skipSqlSpaceAndComments(text, i)
+    }
+    const asWord = readSqlWord(text, i)
+    if (asWord.word !== 'AS') return 'WITH'
+    i = asWord.end
+    const modifier = readSqlWord(text, i)
+    if (modifier.word === 'NOT') {
+      const materialized = readSqlWord(text, modifier.end)
+      if (materialized.word !== 'MATERIALIZED') return 'WITH'
+      i = materialized.end
+    } else if (modifier.word === 'MATERIALIZED') {
+      i = modifier.end
+    }
+    i = skipSqlSpaceAndComments(text, i)
+    if (text[i] !== '(') return 'WITH'
+    i = skipSqlParenthesized(text, i)
+    i = skipSqlSpaceAndComments(text, i)
+    if (text[i] === ',') {
+      i++
+      continue
+    }
+    break
+  }
+  const main = readSqlWord(text, i)
+  return main.word || 'WITH'
+}
+
+/** True when running the statement may change the database file. */
+export function isPotentiallyWriteSql(sql: string): boolean {
+  const keyword = firstSqlKeyword(sql)
+  return !['SELECT', 'VALUES', 'EXPLAIN', 'PRAGMA'].includes(keyword)
+}
+
+export function isSelectSql(sql: string): boolean {
+  return ['SELECT', 'VALUES'].includes(firstSqlKeyword(sql))
+}
+
+export function buildCreateViewSql(name: string, select: string): string {
+  const viewName = validateDatabaseIdentifier(name, 'View name')
+  const selectSql = normalizeSqlStatement(select)
+  if (!isSelectSql(selectSql)) throw new Error('A view needs a SELECT statement.')
+  return `CREATE VIEW ${quoteIdent(viewName)} AS\n${selectSql}`
+}
+
+/** Extract the SELECT body from a CREATE VIEW statement produced by the app. */
+export function extractViewSelectSql(createSql: string): string {
+  const sql = String(createSql ?? '').trim()
+  const quoted = sql.match(
+    /^CREATE\s+(?:TEMP(?:ORARY)?\s+)?VIEW\s+"(?:[^"]|"")*"\s+AS\s+([\s\S]*)$/i
+  )
+  if (quoted) return quoted[1].trim()
+  const fallback = sql.match(/^CREATE\s+(?:TEMP(?:ORARY)?\s+)?VIEW\s+[\s\S]+?\s+AS\s+([\s\S]*)$/i)
+  return fallback ? fallback[1].trim() : sql
 }
 
 export function validateProjectKey(project: string): string {

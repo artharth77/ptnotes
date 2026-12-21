@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
+  mdiConsole,
+  mdiContentSaveOutline,
   mdiDatabase,
   mdiPencilOutline,
   mdiPlus,
@@ -14,6 +16,7 @@ import { friendlyError } from '../errors'
 import { ConfirmModal, PromptModal } from './Modal'
 import { MdiIcon } from './MdiIcon'
 import { NewTableModal } from './DatabaseNewTableModal'
+import { ViewModal } from './DatabaseViewModal'
 
 export function DatabasePanel(): React.JSX.Element {
   const activeProject = useAppStore((s) => s.activeProject)
@@ -30,6 +33,11 @@ export function DatabasePanel(): React.JSX.Element {
   const createDatabase = useDatabaseStore((s) => s.createDatabase)
   const renameDatabase = useDatabaseStore((s) => s.renameDatabase)
   const deleteDatabase = useDatabaseStore((s) => s.deleteDatabase)
+  const consoleOpen = useDatabaseStore((s) => s.consoleOpen)
+  const savedQueries = useDatabaseStore((s) => s.savedQueries)
+  const sqlLoadedQueryId = useDatabaseStore((s) => s.sqlLoadedQueryId)
+  const openConsole = useDatabaseStore((s) => s.openConsole)
+  const loadSavedQuery = useDatabaseStore((s) => s.loadSavedQuery)
 
   const [createOpen, setCreateOpen] = useState(false)
   const [createError, setCreateError] = useState('')
@@ -37,6 +45,7 @@ export function DatabasePanel(): React.JSX.Element {
   const [renameError, setRenameError] = useState('')
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [newTableOpen, setNewTableOpen] = useState(false)
+  const [newViewOpen, setNewViewOpen] = useState(false)
   const [actionError, setActionError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -172,6 +181,14 @@ export function DatabasePanel(): React.JSX.Element {
           <div className="list-empty">Loading tables…</div>
         ) : schema ? (
           <>
+            <div
+              className={`note-item db-object-item db-console-item ${consoleOpen ? 'active' : ''}`}
+              onClick={() => openConsole()}
+              title="Run SQL statements and save queries"
+            >
+              <MdiIcon path={mdiConsole} size={15} />
+              <span className="note-item-title">SQL Console</span>
+            </div>
             <div className="db-section-head">
               <span>Tables</span>
               <span className="db-section-actions">
@@ -189,7 +206,7 @@ export function DatabasePanel(): React.JSX.Element {
             {schema.tables.map((obj) => (
               <div
                 key={obj.name}
-                className={`note-item db-object-item ${activeObject === obj.name ? 'active' : ''}`}
+                className={`note-item db-object-item ${!consoleOpen && activeObject === obj.name ? 'active' : ''}`}
                 onClick={() => void selectObject(obj.name)}
                 title={`${obj.columns.length} column${obj.columns.length === 1 ? '' : 's'}`}
               >
@@ -198,26 +215,48 @@ export function DatabasePanel(): React.JSX.Element {
                 <span className="db-object-cols">{obj.columns.length}</span>
               </div>
             ))}
-            {schema.views.length > 0 && (
-              <>
-                <div className="db-section-head">
-                  <span>Views</span>
-                  <span className="db-section-count">{schema.views.length}</span>
-                </div>
-                {schema.views.map((obj) => (
-                  <div
-                    key={obj.name}
-                    className={`note-item db-object-item ${activeObject === obj.name ? 'active' : ''}`}
-                    onClick={() => void selectObject(obj.name)}
-                    title="Read-only view"
-                  >
-                    <MdiIcon path={mdiTableEye} size={15} />
-                    <span className="note-item-title">{obj.name}</span>
-                    <span className="db-object-cols">{obj.columns.length}</span>
-                  </div>
-                ))}
-              </>
-            )}
+            <div className="db-section-head">
+              <span>Views</span>
+              <span className="db-section-actions">
+                <span className="db-section-count">{schema.views.length}</span>
+                <button
+                  className="icon-btn small"
+                  title="New view"
+                  onClick={() => setNewViewOpen(true)}
+                >
+                  <MdiIcon path={mdiPlus} size={14} />
+                </button>
+              </span>
+            </div>
+            {schema.views.length === 0 && <div className="db-section-empty">No views</div>}
+            {schema.views.map((obj) => (
+              <div
+                key={obj.name}
+                className={`note-item db-object-item ${!consoleOpen && activeObject === obj.name ? 'active' : ''}`}
+                onClick={() => void selectObject(obj.name)}
+                title="Read-only view"
+              >
+                <MdiIcon path={mdiTableEye} size={15} />
+                <span className="note-item-title">{obj.name}</span>
+                <span className="db-object-cols">{obj.columns.length}</span>
+              </div>
+            ))}
+            <div className="db-section-head">
+              <span>Saved Queries</span>
+              <span className="db-section-count">{savedQueries.length}</span>
+            </div>
+            {savedQueries.length === 0 && <div className="db-section-empty">No saved queries</div>}
+            {savedQueries.map((query) => (
+              <div
+                key={query.id}
+                className={`note-item db-object-item ${consoleOpen && sqlLoadedQueryId === query.id ? 'active' : ''}`}
+                onClick={() => loadSavedQuery(query.id)}
+                title={query.sql}
+              >
+                <MdiIcon path={mdiContentSaveOutline} size={15} />
+                <span className="note-item-title">{query.name}</span>
+              </div>
+            ))}
           </>
         ) : (
           <div className="list-empty">Select a database</div>
@@ -255,6 +294,7 @@ export function DatabasePanel(): React.JSX.Element {
         />
       )}
       {newTableOpen && <NewTableModal onClose={() => setNewTableOpen(false)} />}
+      {newViewOpen && <ViewModal onClose={() => setNewViewOpen(false)} />}
     </div>
   )
 }

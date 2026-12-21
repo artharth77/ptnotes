@@ -12655,3 +12655,128 @@ li.activity-item:hover {
   font-size: 11.5px;
   color: var(--text-faint);
 }
+
+.db-empty-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.db-console-item {
+  margin: 6px 6px 2px;
+}
+
+.db-console-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 28px;
+}
+
+.db-console-query-select {
+  max-width: 220px;
+  padding: 4px 7px;
+  font-size: 12px;
+}
+
+.db-console-hint {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-console-shortcut {
+  font-size: 11.5px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.db-console-editor-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.db-sql-editor {
+  width: 100%;
+  min-height: 160px;
+  max-height: 38vh;
+  box-sizing: border-box;
+  resize: vertical;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elev);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  padding: 10px 12px;
+}
+
+.db-sql-editor:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.db-console-result {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-elev);
+}
+
+.db-console-status {
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+
+.db-console-result .db-grid-wrap {
+  background: var(--bg);
+}
+
+.db-grid thead th.db-sql-th {
+  padding: 7px 10px;
+  max-width: 340px;
+  text-align: left;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modal.db-view-modal {
+  width: 680px;
+  max-width: calc(100vw - 40px);
+}
+
+.modal.db-view-modal .text-field {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.db-view-select-label {
+  margin-top: 14px;
+}
+
+.db-view-select {
+  min-height: 180px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+}

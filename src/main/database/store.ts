@@ -2,6 +2,8 @@ import { existsSync, promises as fs } from 'fs'
 import { join } from 'path'
 import { slugify } from '@shared/slug'
 import {
+  isPotentiallyWriteSql,
+  normalizeSqlStatement,
   validateDatabaseId,
   validateProjectKey,
   type DatabaseAlterTableInput,
@@ -11,7 +13,11 @@ import {
   type DatabaseMeta,
   type DatabaseQueryRequest,
   type DatabaseQueryResult,
+  type DatabaseSavedQuery,
+  type DatabaseSaveQueryInput,
+  type DatabaseSaveViewInput,
   type DatabaseSchema,
+  type DatabaseSqlResult,
   type DatabaseUpdateRowInput
 } from '@shared/database'
 import { runDatabaseOp } from './runner'
@@ -234,5 +240,54 @@ export class DatabaseStore {
       changes?: number
     }
     return result.changes ?? 0
+  }
+
+  async runSql(project: string, id: string, sql: string): Promise<DatabaseSqlResult> {
+    const clean = validateDatabaseId(id)
+    const path = await this.requireDb(project, clean)
+    const statement = normalizeSqlStatement(sql)
+    if (isPotentiallyWriteSql(statement)) {
+      await this.createBackup(project, clean, 'sql')
+    }
+    return (await runDatabaseOp(path, { kind: 'sql', sql: statement })) as DatabaseSqlResult
+  }
+
+  async listQueries(project: string, id: string): Promise<DatabaseSavedQuery[]> {
+    const path = await this.requireDb(project, id)
+    return (await runDatabaseOp(path, { kind: 'queriesList' })) as DatabaseSavedQuery[]
+  }
+
+  async saveQuery(
+    project: string,
+    id: string,
+    input: DatabaseSaveQueryInput
+  ): Promise<DatabaseSavedQuery[]> {
+    const path = await this.requireDb(project, id)
+    return (await runDatabaseOp(path, { kind: 'saveQuery', input })) as DatabaseSavedQuery[]
+  }
+
+  async deleteQuery(project: string, id: string, queryId: string): Promise<DatabaseSavedQuery[]> {
+    const path = await this.requireDb(project, id)
+    return (await runDatabaseOp(path, { kind: 'deleteQuery', id: queryId })) as DatabaseSavedQuery[]
+  }
+
+  async saveView(
+    project: string,
+    id: string,
+    input: DatabaseSaveViewInput
+  ): Promise<DatabaseSchema> {
+    const clean = validateDatabaseId(id)
+    await this.requireDb(project, clean)
+    await this.createBackup(project, clean, `view-${String(input.name ?? 'view')}`)
+    const path = this.dbPath(project, clean)
+    return (await runDatabaseOp(path, { kind: 'saveView', input })) as DatabaseSchema
+  }
+
+  async deleteView(project: string, id: string, name: string): Promise<DatabaseSchema> {
+    const clean = validateDatabaseId(id)
+    await this.requireDb(project, clean)
+    await this.createBackup(project, clean, `delete-view-${String(name ?? 'view')}`)
+    const path = this.dbPath(project, clean)
+    return (await runDatabaseOp(path, { kind: 'deleteView', name })) as DatabaseSchema
   }
 }

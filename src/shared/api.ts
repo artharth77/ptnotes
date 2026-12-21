@@ -79,7 +79,11 @@ import type {
   DatabaseMeta,
   DatabaseQueryRequest,
   DatabaseQueryResult,
+  DatabaseSavedQuery,
+  DatabaseSaveQueryInput,
+  DatabaseSaveViewInput,
   DatabaseSchema,
+  DatabaseSqlResult,
   DatabaseUpdateRowInput
 } from './database'
 import type { ScheduleJobEvent } from './scheduleJobs'
@@ -444,7 +448,25 @@ export function createApi(t: Transport) {
       updateRow: (project: string, id: string, input: DatabaseUpdateRowInput): Promise<number> =>
         invoke('database:updateRow', project, id, input),
       deleteRow: (project: string, id: string, input: DatabaseDeleteRowInput): Promise<number> =>
-        invoke('database:deleteRow', project, id, input)
+        invoke('database:deleteRow', project, id, input),
+      runSql: (project: string, id: string, sql: string): Promise<DatabaseSqlResult> =>
+        invoke('database:runSql', project, id, sql),
+      listQueries: (project: string, id: string): Promise<DatabaseSavedQuery[]> =>
+        invoke('database:listQueries', project, id),
+      saveQuery: (
+        project: string,
+        id: string,
+        input: DatabaseSaveQueryInput
+      ): Promise<DatabaseSavedQuery[]> => invoke('database:saveQuery', project, id, input),
+      deleteQuery: (project: string, id: string, queryId: string): Promise<DatabaseSavedQuery[]> =>
+        invoke('database:deleteQuery', project, id, queryId),
+      saveView: (
+        project: string,
+        id: string,
+        input: DatabaseSaveViewInput
+      ): Promise<DatabaseSchema> => invoke('database:saveView', project, id, input),
+      deleteView: (project: string, id: string, name: string): Promise<DatabaseSchema> =>
+        invoke('database:deleteView', project, id, name)
     },
 
     gallery: {

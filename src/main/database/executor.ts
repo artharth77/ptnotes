@@ -1,15 +1,20 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'fs'
 import { basename } from 'path'
 import { DatabaseSync, constants } from 'node:sqlite'
 import {
   buildCreateTableSql,
+  buildCreateViewSql,
   buildDataQuery,
   buildDeleteRowSql,
   buildInsertRowSql,
   buildUpdateRowSql,
+  DATABASE_SQL_MAX_ROWS,
   findDatabaseObject,
   friendlyDatabaseError,
+  isPotentiallyWriteSql,
   logicalTypeFromDeclared,
+  normalizeSqlStatement,
   quoteIdent,
   rowKeyUsesRowid,
   validateDatabaseIdentifier,
@@ -19,8 +24,12 @@ import {
   type DatabaseColumn,
   type DatabaseObject,
   type DatabaseQueryResult,
+  type DatabaseSavedQuery,
+  type DatabaseSaveQueryInput,
+  type DatabaseSaveViewInput,
   type DatabaseSchema,
-  type DatabaseSqlParam
+  type DatabaseSqlParam,
+  type DatabaseSqlResult
 } from '@shared/database'
 import type { DatabaseOp } from './protocol'
 
@@ -174,7 +183,8 @@ function loadSchema(db: DatabaseSync, dbId: string): DatabaseSchema {
       primaryKey,
       withoutRowid,
       editable: kind === 'table' && (primaryKey.length > 0 || rowid !== null),
-      rowidName: rowid
+      rowidName: rowid,
+      sql: row.sql
     }
     if (kind === 'table') tables.push(obj)
     else views.push(obj)
@@ -222,6 +232,164 @@ function metaCounts(db: DatabaseSync): { tableCount: number; viewCount: number }
   return { tableCount, viewCount }
 }
 
+const SAVED_QUERY_TABLE = '_ptnotes_queries'
+
+function savedQueryTableExists(db: DatabaseSync): boolean {
+  const row = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(SAVED_QUERY_TABLE) as unknown as { name?: string } | undefined
+  return !!row
+}
+
+function ensureSavedQueryTable(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS ${quoteIdent(SAVED_QUERY_TABLE)} (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+  sql TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+)`)
+}
+
+interface SavedQueryRow {
+  id: string
+  name: string
+  sql: string
+  created_at: number | bigint
+  updated_at: number | bigint
+}
+
+function mapSavedQuery(row: SavedQueryRow): DatabaseSavedQuery {
+  return {
+    id: row.id,
+    name: row.name,
+    sql: row.sql,
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at)
+  }
+}
+
+function listSavedQueries(db: DatabaseSync): DatabaseSavedQuery[] {
+  if (!savedQueryTableExists(db)) return []
+  const rows = db
+    .prepare(
+      `SELECT id, name, sql, created_at, updated_at FROM ${quoteIdent(SAVED_QUERY_TABLE)} ORDER BY name COLLATE NOCASE`
+    )
+    .all() as unknown as SavedQueryRow[]
+  return rows.map(mapSavedQuery)
+}
+
+function saveSavedQuery(db: DatabaseSync, input: DatabaseSaveQueryInput): DatabaseSavedQuery[] {
+  const name = validateDatabaseIdentifier(String(input.name ?? '').trim(), 'Query name')
+  const sql = normalizeSqlStatement(String(input.sql ?? ''))
+  const requestedId = String(input.id ?? '').trim()
+  ensureSavedQueryTable(db)
+  const existingByName = db
+    .prepare(
+      `SELECT id FROM ${quoteIdent(SAVED_QUERY_TABLE)} WHERE name = ? COLLATE NOCASE AND id <> ?`
+    )
+    .get(name, requestedId) as unknown as { id?: string } | undefined
+  if (existingByName) {
+    throw new Error(`A saved query named "${name}" already exists.`)
+  }
+  const now = Date.now()
+  if (requestedId) {
+    const info = db
+      .prepare(
+        `UPDATE ${quoteIdent(SAVED_QUERY_TABLE)} SET name = ?, sql = ?, updated_at = ? WHERE id = ?`
+      )
+      .run(name, sql, now, requestedId)
+    if (Number(info.changes) === 0) throw new Error('Saved query not found.')
+  } else {
+    db.prepare(
+      `INSERT INTO ${quoteIdent(SAVED_QUERY_TABLE)} (id, name, sql, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`
+    ).run(randomUUID(), name, sql, now, now)
+  }
+  return listSavedQueries(db)
+}
+
+function deleteSavedQuery(db: DatabaseSync, id: string): DatabaseSavedQuery[] {
+  const clean = String(id ?? '').trim()
+  if (!clean) throw new Error('Saved query not found.')
+  if (!savedQueryTableExists(db)) throw new Error('Saved query not found.')
+  db.prepare(`DELETE FROM ${quoteIdent(SAVED_QUERY_TABLE)} WHERE id = ?`).run(clean)
+  return listSavedQueries(db)
+}
+
+function runSqlStatement(db: DatabaseSync, sql: string): DatabaseSqlResult {
+  const statement = normalizeSqlStatement(sql)
+  const hasWrite = isPotentiallyWriteSql(statement)
+  const stmt = db.prepare(statement)
+  const columns = stmt.columns().map((c) => c.name)
+  if (columns.length > 0) {
+    stmt.setReturnArrays(true)
+    const rows: DatabaseCell[][] = []
+    let truncated = false
+    for (const raw of stmt.iterate()) {
+      if (rows.length >= DATABASE_SQL_MAX_ROWS) {
+        truncated = true
+        break
+      }
+      rows.push((raw as unknown as unknown[]).map(normalizeCell))
+    }
+    return { columns, rows, changes: 0, hasWrite, truncated }
+  }
+  const info = stmt.run()
+  return {
+    columns: [],
+    rows: [],
+    changes: Number(info.changes),
+    hasWrite,
+    truncated: false
+  }
+}
+
+function saveViewInPlace(
+  db: DatabaseSync,
+  dbId: string,
+  input: DatabaseSaveViewInput
+): DatabaseSchema {
+  const schema = loadSchema(db, dbId)
+  const oldName = String(input.object ?? '').trim()
+  const oldObj = oldName ? findDatabaseObject(schema, oldName) : undefined
+  if (oldName && !oldObj) throw new Error(`View not found: ${oldName}`)
+  if (oldObj && oldObj.kind !== 'view') throw new Error('Tables cannot be edited as views.')
+  const newName = validateDatabaseIdentifier(input.name, 'View name')
+  const conflict = [...schema.tables, ...schema.views].find(
+    (o) => o.name !== oldObj?.name && o.name.toLowerCase() === newName.toLowerCase()
+  )
+  if (conflict) throw new Error(`A table or view named "${newName}" already exists.`)
+  const createSql = buildCreateViewSql(newName, input.select)
+
+  db.exec('BEGIN IMMEDIATE')
+  let committed = false
+  try {
+    if (oldObj) db.exec(`DROP VIEW ${quoteIdent(oldObj.name)}`)
+    db.exec(createSql)
+    db.exec('COMMIT')
+    committed = true
+  } finally {
+    if (!committed) {
+      try {
+        db.exec('ROLLBACK')
+      } catch {
+        // The transaction may already be rolled back by SQLite.
+      }
+    }
+  }
+  return loadSchema(db, dbId)
+}
+
+function deleteViewInPlace(db: DatabaseSync, dbId: string, name: string): DatabaseSchema {
+  const schema = loadSchema(db, dbId)
+  const wanted = String(name ?? '').trim()
+  const obj = findDatabaseObject(schema, wanted)
+  if (!obj) throw new Error(`View not found: ${wanted}`)
+  if (obj.kind !== 'view') throw new Error('Only views can be deleted here.')
+  db.exec(`DROP VIEW ${quoteIdent(obj.name)}`)
+  return loadSchema(db, dbId)
+}
+
 function openConfigured(
   dbPath: string,
   opts: { create?: boolean; readOnly?: boolean; foreignKeys?: boolean }
@@ -246,6 +414,25 @@ function nextTempTableName(schema: DatabaseSchema): string {
     name = `__ptnotes_rebuild_${Date.now().toString(36)}_${tempTableCounter++}`
   } while (existing.has(name.toLowerCase()) || name.length > 60)
   return name
+}
+
+/** Run an internal table rename without SQLite re-validating dependent views. */
+function withLegacyAlterTable<T>(db: DatabaseSync, fn: () => T): T {
+  db.setAuthorizer(null)
+  let previous = 0
+  try {
+    const row = db.prepare('PRAGMA legacy_alter_table').get() as unknown as
+      { legacy_alter_table?: number | bigint } | undefined
+    previous = Number(row?.legacy_alter_table ?? 0)
+    if (!previous) db.exec('PRAGMA legacy_alter_table = ON')
+    return fn()
+  } finally {
+    try {
+      if (!previous) db.exec('PRAGMA legacy_alter_table = OFF')
+    } finally {
+      installAuthorizer(db)
+    }
+  }
 }
 
 function alterTableInPlace(
@@ -322,18 +509,24 @@ function alterTableInPlace(
   db.exec('BEGIN IMMEDIATE')
   let committed = false
   try {
+    // Rename first so SQLite updates references in dependent views/triggers.
+    if (newName !== oldObj.name) {
+      db.exec(`ALTER TABLE ${quoteIdent(oldObj.name)} RENAME TO ${quoteIdent(newName)}`)
+    }
     db.exec(createSql)
     if (mapped.length > 0) {
       db.exec(
-        `INSERT INTO ${quoteIdent(tempName)} (${newCols}) SELECT ${oldCols} FROM ${quoteIdent(oldObj.name)}`
+        `INSERT INTO ${quoteIdent(tempName)} (${newCols}) SELECT ${oldCols} FROM ${quoteIdent(newName)}`
       )
     } else {
       for (let i = 0; i < rowCount; i++) {
         db.exec(`INSERT INTO ${quoteIdent(tempName)} DEFAULT VALUES`)
       }
     }
-    db.exec(`DROP TABLE ${quoteIdent(oldObj.name)}`)
-    db.exec(`ALTER TABLE ${quoteIdent(tempName)} RENAME TO ${quoteIdent(newName)}`)
+    db.exec(`DROP TABLE ${quoteIdent(newName)}`)
+    withLegacyAlterTable(db, () =>
+      db.exec(`ALTER TABLE ${quoteIdent(tempName)} RENAME TO ${quoteIdent(newName)}`)
+    )
     const fkProblems = db.prepare('PRAGMA foreign_key_check').all() as unknown[]
     if (fkProblems.length > 0) {
       throw new Error('This change would break a relationship between tables.')
@@ -368,10 +561,18 @@ export function executeDatabaseOp(dbPath: string, op: DatabaseOp): unknown {
     }
   }
 
-  const readOnly = op.kind === 'meta' || op.kind === 'schema' || op.kind === 'query'
+  const internalQueryOp =
+    op.kind === 'queriesList' || op.kind === 'saveQuery' || op.kind === 'deleteQuery'
+  const sqlReadOnly = op.kind === 'sql' && !isPotentiallyWriteSql(op.sql)
+  const readOnly =
+    op.kind === 'meta' ||
+    op.kind === 'schema' ||
+    op.kind === 'query' ||
+    op.kind === 'queriesList' ||
+    sqlReadOnly
   const db = openConfigured(dbPath, { readOnly, foreignKeys: op.kind !== 'alterTable' })
   try {
-    installAuthorizer(db)
+    if (!internalQueryOp) installAuthorizer(db)
     try {
       switch (op.kind) {
         case 'meta':
@@ -472,6 +673,18 @@ export function executeDatabaseOp(dbPath: string, op: DatabaseOp): unknown {
           db.exec(`DROP TABLE ${quoteIdent(object.name)}`)
           return loadSchema(db, dbId)
         }
+        case 'sql':
+          return runSqlStatement(db, op.sql)
+        case 'queriesList':
+          return listSavedQueries(db)
+        case 'saveQuery':
+          return saveSavedQuery(db, op.input)
+        case 'deleteQuery':
+          return deleteSavedQuery(db, op.id)
+        case 'saveView':
+          return saveViewInPlace(db, dbId, op.input)
+        case 'deleteView':
+          return deleteViewInPlace(db, dbId, op.name)
         default:
           return null
       }

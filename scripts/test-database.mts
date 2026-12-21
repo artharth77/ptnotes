@@ -6,14 +6,18 @@ import { DatabaseSync } from 'node:sqlite'
 
 import {
   buildCreateTableSql,
+  buildCreateViewSql,
   buildDataQuery,
   buildDeleteRowSql,
   buildInsertRowSql,
   buildUpdateRowSql,
   defaultValueForEditor,
+  extractViewSelectSql,
   findDatabaseObject,
   friendlyDatabaseError,
+  isPotentiallyWriteSql,
   logicalTypeFromDeclared,
+  normalizeSqlStatement,
   parseBooleanDefaultValue,
   parseBooleanFilterInput,
   quoteIdent,
@@ -316,6 +320,51 @@ const rowidUpdate = buildUpdateRowSql(noPk, [42], { 'full name': 'Rowid update' 
 assert.match(rowidUpdate.sql, /WHERE "rowid" = \?/)
 assert.deepEqual(rowidUpdate.params, ['Rowid update', 42])
 assert.deepEqual(buildDeleteRowSql(noPk, [42]).params, [42])
+
+// ---- SQL console / view helpers ----
+
+assert.equal(normalizeSqlStatement('  SELECT 1;  '), 'SELECT 1')
+assert.equal(normalizeSqlStatement("SELECT ';' AS value"), "SELECT ';' AS value")
+assert.throws(() => normalizeSqlStatement('   '), /Enter a SQL statement/)
+assert.throws(() => normalizeSqlStatement('SELECT 1; SELECT 2;'), /one SQL statement at a time/)
+assert.throws(
+  () => normalizeSqlStatement('DROP TABLE t; -- cleanup'),
+  /one SQL statement at a time/
+)
+
+assert.equal(isPotentiallyWriteSql('SELECT * FROM t'), false)
+assert.equal(isPotentiallyWriteSql('  /* read */ PRAGMA table_info(t)'), false)
+assert.equal(isPotentiallyWriteSql('EXPLAIN SELECT 1'), false)
+assert.equal(isPotentiallyWriteSql('INSERT INTO t VALUES (1)'), true)
+assert.equal(isPotentiallyWriteSql('WITH x AS (SELECT 1) SELECT * FROM x'), false)
+assert.equal(
+  isPotentiallyWriteSql(
+    'WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 3) SELECT * FROM c'
+  ),
+  false
+)
+assert.equal(
+  isPotentiallyWriteSql(
+    'WITH "a,b" (id) AS MATERIALIZED (SELECT id FROM t), d AS NOT MATERIALIZED (SELECT 2) SELECT * FROM a, d'
+  ),
+  false
+)
+assert.equal(isPotentiallyWriteSql('WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x'), true)
+assert.equal(isPotentiallyWriteSql('CREATE VIEW v AS SELECT 1'), true)
+
+const createViewSql = buildCreateViewSql('active people', 'SELECT id, name FROM people')
+assert.match(createViewSql, /^CREATE VIEW "active people" AS\nSELECT/)
+assert.equal(extractViewSelectSql(createViewSql), 'SELECT id, name FROM people')
+assert.match(
+  buildCreateViewSql('cte_view', 'WITH x AS (SELECT 1) SELECT * FROM x'),
+  /^CREATE VIEW "cte_view" AS\nWITH/
+)
+assert.throws(() => buildCreateViewSql('bad', 'DELETE FROM people'), /needs a SELECT/)
+assert.throws(
+  () => buildCreateViewSql('bad_cte', 'WITH x AS (SELECT 1) DELETE FROM people'),
+  /needs a SELECT/
+)
+assert.throws(() => buildCreateViewSql('sqlite_bad', 'SELECT 1'), /reserved prefix/)
 
 // ---- friendly errors ----
 
@@ -767,6 +816,223 @@ try {
       }),
     /Views cannot be edited/
   )
+
+  // SQL console: reads return rows, writes report changes and save a backup.
+  const sqlSelect = await store.runSql(
+    project,
+    created.id,
+    "SELECT id, display_name, x'00ff' AS payload FROM people ORDER BY id;"
+  )
+  assert.deepEqual(sqlSelect.columns, ['id', 'display_name', 'payload'])
+  assert.equal(sqlSelect.hasWrite, false)
+  assert.equal(sqlSelect.changes, 0)
+  assert.equal(sqlSelect.truncated, false)
+  assert.deepEqual(sqlSelect.rows[0], [1, 'Ada Byron', { blobSize: 2 }])
+  assert.deepEqual(sqlSelect.rows[1], [2, 'Grace Hopper', { blobSize: 2 }])
+
+  const sqlUpdate = await store.runSql(
+    project,
+    created.id,
+    "UPDATE people SET notes = 'from sql' WHERE id = 1"
+  )
+  assert.equal(sqlUpdate.hasWrite, true)
+  assert.equal(sqlUpdate.changes, 1)
+  assert.deepEqual(sqlUpdate.columns, [])
+  const sqlUpdatedRow = await store.query(project, created.id, { object: 'people' })
+  assert.equal(sqlUpdatedRow.rows[0][4], 'from sql')
+
+  const sqlCreate = await store.runSql(
+    project,
+    created.id,
+    'CREATE TABLE sql_made (id INTEGER PRIMARY KEY, label TEXT)'
+  )
+  assert.equal(sqlCreate.hasWrite, true)
+  const sqlInsert = await store.runSql(
+    project,
+    created.id,
+    "INSERT INTO sql_made (label) VALUES ('first'), ('second')"
+  )
+  assert.equal(sqlInsert.changes, 2)
+  const sqlMadeRows = await store.runSql(
+    project,
+    created.id,
+    'SELECT label FROM sql_made ORDER BY id'
+  )
+  assert.deepEqual(sqlMadeRows.rows, [['first'], ['second']])
+  const sqlDrop = await store.runSql(project, created.id, 'DROP TABLE sql_made')
+  assert.equal(sqlDrop.hasWrite, true)
+  assert.equal(findDatabaseObject(await store.schema(project, created.id), 'sql_made'), undefined)
+
+  await assert.rejects(
+    () => store.runSql(project, created.id, 'SELECT 1; SELECT 2'),
+    /one SQL statement at a time/
+  )
+  await assert.rejects(
+    () => store.runSql(project, created.id, 'ATTACH DATABASE "/tmp/ptnotes-nope.db" AS x'),
+    /not authorized/
+  )
+  await assert.rejects(
+    () => store.runSql(project, created.id, 'PRAGMA writable_schema = ON'),
+    /not authorized/
+  )
+  await assert.rejects(
+    () => store.runSql(project, created.id, 'CREATE TABLE _ptnotes_forms (id TEXT)'),
+    /not authorized/
+  )
+
+  // Saved queries live in the same database file, hidden from the schema list.
+  assert.deepEqual(await store.listQueries(project, created.id), [])
+  const savedQueries = await store.saveQuery(project, created.id, {
+    name: 'Active people',
+    sql: 'SELECT * FROM people WHERE active = 1;'
+  })
+  assert.equal(savedQueries.length, 1)
+  assert.equal(savedQueries[0].name, 'Active people')
+  assert.equal(savedQueries[0].sql, 'SELECT * FROM people WHERE active = 1')
+  await assert.rejects(
+    () =>
+      store.saveQuery(project, created.id, {
+        name: 'active people',
+        sql: 'SELECT 1'
+      }),
+    /already exists/
+  )
+  const updatedQueries = await store.saveQuery(project, created.id, {
+    id: savedQueries[0].id,
+    name: 'Active people',
+    sql: 'SELECT id FROM people'
+  })
+  assert.equal(updatedQueries.length, 1)
+  assert.equal(updatedQueries[0].sql, 'SELECT id FROM people')
+  const twoQueries = await store.saveQuery(project, created.id, {
+    name: 'Second query',
+    sql: 'SELECT 1'
+  })
+  assert.deepEqual(
+    twoQueries.map((q) => q.name),
+    ['Active people', 'Second query']
+  )
+  assert.deepEqual(
+    (await store.listQueries(project, created.id)).map((q) => q.name),
+    ['Active people', 'Second query']
+  )
+  const hiddenSchema = await store.schema(project, created.id)
+  assert.equal(findDatabaseObject(hiddenSchema, '_ptnotes_queries'), undefined)
+  const remainingQueries = await store.deleteQuery(project, created.id, savedQueries[0].id)
+  assert.deepEqual(
+    remainingQueries.map((q) => q.name),
+    ['Second query']
+  )
+
+  // Views can be created, edited, queried read-only, and deleted.
+  const viewSchema = await store.saveView(project, created.id, {
+    name: 'active_view',
+    select: 'SELECT id, display_name FROM people WHERE active = 1;'
+  })
+  const savedView = findDatabaseObject(viewSchema, 'active_view')
+  assert.ok(savedView)
+  assert.equal(savedView.kind, 'view')
+  assert.equal(savedView.editable, false)
+  assert.deepEqual(
+    savedView.columns.map((c) => c.name),
+    ['id', 'display_name']
+  )
+  assert.match(savedView.sql ?? '', /^CREATE VIEW "active_view" AS/)
+  const savedViewRows = await store.query(project, created.id, { object: 'active_view' })
+  assert.equal(savedViewRows.total, 1)
+  assert.equal(savedViewRows.rows[0][1], 'Ada Byron')
+  assert.deepEqual(savedViewRows.rowKeys, [[]])
+  await assert.rejects(
+    () =>
+      store.saveView(project, created.id, {
+        name: 'people',
+        select: 'SELECT 1'
+      }),
+    /already exists/
+  )
+  await assert.rejects(
+    () =>
+      store.saveView(project, created.id, {
+        name: 'bad_view',
+        select: 'DELETE FROM people'
+      }),
+    /needs a SELECT/
+  )
+  const editedViewSchema = await store.saveView(project, created.id, {
+    object: 'active_view',
+    name: 'active_people_view',
+    select: 'SELECT id, email FROM people WHERE active = 1'
+  })
+  assert.equal(findDatabaseObject(editedViewSchema, 'active_view'), undefined)
+  const editedView = findDatabaseObject(editedViewSchema, 'active_people_view')
+  assert.ok(editedView)
+  assert.deepEqual(
+    editedView.columns.map((c) => c.name),
+    ['id', 'email']
+  )
+  const afterDeleteView = await store.deleteView(project, created.id, 'active_people_view')
+  assert.equal(findDatabaseObject(afterDeleteView, 'active_people_view'), undefined)
+  await assert.rejects(() => store.deleteView(project, created.id, 'people'), /Only views/)
+
+  // Editing a table keeps dependent views working, including table renames.
+  await store.createTable(project, created.id, {
+    name: 'view_base',
+    columns: [
+      { name: 'id', type: 'integer', primaryKey: true, autoIncrement: true },
+      { name: 'name', type: 'text' }
+    ]
+  })
+  await store.insertRow(project, created.id, {
+    object: 'view_base',
+    values: { name: 'Base row' }
+  })
+  await store.saveView(project, created.id, {
+    name: 'view_base_view',
+    select: 'SELECT id, name FROM view_base'
+  })
+  await store.alterTable(project, created.id, {
+    object: 'view_base',
+    name: 'view_base',
+    columns: [
+      {
+        name: 'id',
+        type: 'integer',
+        primaryKey: true,
+        notNull: true,
+        autoIncrement: true,
+        sourceName: 'id'
+      },
+      { name: 'name', type: 'text', sourceName: 'name' },
+      { name: 'extra', type: 'text', defaultValue: 'x' }
+    ]
+  })
+  const baseViewAfterAdd = await store.query(project, created.id, { object: 'view_base_view' })
+  assert.equal(baseViewAfterAdd.total, 1)
+  assert.equal(baseViewAfterAdd.rows[0][1], 'Base row')
+  const renamedBaseSchema = await store.alterTable(project, created.id, {
+    object: 'view_base',
+    name: 'view_base_renamed',
+    columns: [
+      {
+        name: 'id',
+        type: 'integer',
+        primaryKey: true,
+        notNull: true,
+        autoIncrement: true,
+        sourceName: 'id'
+      },
+      { name: 'name', type: 'text', sourceName: 'name' },
+      { name: 'extra', type: 'text', defaultValue: 'x', sourceName: 'extra' }
+    ]
+  })
+  assert.ok(findDatabaseObject(renamedBaseSchema, 'view_base_renamed'))
+  const baseViewAfterRename = await store.query(project, created.id, {
+    object: 'view_base_view'
+  })
+  assert.equal(baseViewAfterRename.total, 1)
+  assert.equal(baseViewAfterRename.rows[0][1], 'Base row')
+  await store.deleteView(project, created.id, 'view_base_view')
+  await store.deleteTable(project, created.id, 'view_base_renamed')
 
   // Deleting a row by primary key removes only that row.
   assert.equal(await store.deleteRow(project, created.id, { object: 'people', key: [2] }), 1)

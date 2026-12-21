@@ -4,6 +4,8 @@ import type {
   DatabaseDeleteRowInput,
   DatabaseInsertRowInput,
   DatabaseQueryRequest,
+  DatabaseSaveQueryInput,
+  DatabaseSaveViewInput,
   DatabaseUpdateRowInput
 } from '@shared/database'
 
@@ -18,6 +20,12 @@ export type DatabaseOp =
   | { kind: 'insertRow'; input: DatabaseInsertRowInput }
   | { kind: 'updateRow'; input: DatabaseUpdateRowInput }
   | { kind: 'deleteRow'; input: DatabaseDeleteRowInput }
+  | { kind: 'sql'; sql: string }
+  | { kind: 'queriesList' }
+  | { kind: 'saveQuery'; input: DatabaseSaveQueryInput }
+  | { kind: 'deleteQuery'; id: string }
+  | { kind: 'saveView'; input: DatabaseSaveViewInput }
+  | { kind: 'deleteView'; name: string }
 
 export interface DatabaseExecRequest {
   type: 'exec'

@@ -6,9 +6,13 @@ import {
   type DatabaseInsertRowInput,
   type DatabaseMeta,
   type DatabaseQueryResult,
+  type DatabaseSavedQuery,
+  type DatabaseSaveQueryInput,
+  type DatabaseSaveViewInput,
   type DatabaseSchema,
   type DatabaseSort,
-  type DatabaseSqlParam
+  type DatabaseSqlParam,
+  type DatabaseSqlResult
 } from '@shared/database'
 import { slugify } from '@shared/slug'
 import { friendlyError } from '../errors'
@@ -18,6 +22,7 @@ const lastObjectKey = (project: string, dbId: string): string =>
   `ptnotes:last-db-object:${project}:${dbId}`
 
 let querySeq = 0
+let sqlSeq = 0
 
 export interface DatabaseState {
   project: string | null
@@ -37,12 +42,30 @@ export interface DatabaseState {
   loadingQuery: boolean
   error: string | null
   queryError: string | null
+  consoleOpen: boolean
+  savedQueries: DatabaseSavedQuery[]
+  sqlText: string
+  sqlResult: DatabaseSqlResult | null
+  sqlError: string | null
+  sqlRunning: boolean
+  sqlLoadedQueryId: string | null
+  sqlLoadedQueryName: string | null
 
   loadProject: (project: string) => Promise<void>
   refreshDatabases: () => Promise<void>
   selectDatabase: (id: string | null) => Promise<void>
   refreshSchema: () => Promise<void>
+  refreshSavedQueries: () => Promise<void>
   selectObject: (name: string) => Promise<void>
+  openConsole: (savedQueryId?: string) => void
+  newQuery: () => void
+  loadSavedQuery: (id: string) => void
+  setSqlText: (value: string) => void
+  runSql: () => Promise<void>
+  saveQuery: (input: DatabaseSaveQueryInput) => Promise<void>
+  deleteQuery: (id: string) => Promise<void>
+  saveView: (input: DatabaseSaveViewInput) => Promise<void>
+  deleteView: (name: string) => Promise<void>
   refreshQuery: () => Promise<void>
   setSearch: (value: string) => void
   setFilter: (column: string, value: string) => void
@@ -82,6 +105,14 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
   loadingQuery: false,
   error: null,
   queryError: null,
+  consoleOpen: false,
+  savedQueries: [],
+  sqlText: '',
+  sqlResult: null,
+  sqlError: null,
+  sqlRunning: false,
+  sqlLoadedQueryId: null,
+  sqlLoadedQueryName: null,
 
   async loadProject(project) {
     if (get().loadedProject === project && get().project === project) return
@@ -105,7 +136,15 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
             queryError: null,
             loadingSchema: false,
             loadingQuery: false,
-            loadingDatabases: true
+            loadingDatabases: true,
+            consoleOpen: false,
+            savedQueries: [],
+            sqlText: '',
+            sqlResult: null,
+            sqlError: null,
+            sqlRunning: false,
+            sqlLoadedQueryId: null,
+            sqlLoadedQueryName: null
           }
         : { loadingDatabases: true, error: null }
     )
@@ -136,7 +175,14 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
         schema: null,
         activeObject: null,
         result: null,
-        queryError: null
+        queryError: null,
+        consoleOpen: false,
+        savedQueries: [],
+        sqlText: '',
+        sqlResult: null,
+        sqlError: null,
+        sqlLoadedQueryId: null,
+        sqlLoadedQueryName: null
       })
     }
   },
@@ -160,6 +206,7 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
     const project = get().project
     if (!project) return
     querySeq++
+    sqlSeq++
     if (id) localStorage.setItem(lastDbKey(project), id)
     set({
       activeDbId: id,
@@ -173,7 +220,15 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
       error: null,
       queryError: null,
       loadingSchema: !!id,
-      loadingQuery: false
+      loadingQuery: false,
+      consoleOpen: false,
+      savedQueries: [],
+      sqlText: '',
+      sqlResult: null,
+      sqlError: null,
+      sqlRunning: false,
+      sqlLoadedQueryId: null,
+      sqlLoadedQueryName: null
     })
     if (!id) return
     let schema: DatabaseSchema
@@ -187,6 +242,7 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
     }
     if (get().project !== project || get().activeDbId !== id) return
     set({ schema, loadingSchema: false })
+    void get().refreshSavedQueries()
     const objects = objectsOf(schema)
     const remembered = localStorage.getItem(lastObjectKey(project, id))
     const next = objects.find((o) => o.name === remembered) ?? objects[0]
@@ -213,20 +269,178 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
     }
   },
 
+  async refreshSavedQueries() {
+    const { project, activeDbId } = get()
+    if (!project || !activeDbId) return
+    try {
+      const savedQueries = await window.ptnotes.database.listQueries(project, activeDbId)
+      if (get().project !== project || get().activeDbId !== activeDbId) return
+      set({ savedQueries })
+    } catch (e) {
+      if (get().project === project && get().activeDbId === activeDbId) {
+        set({ error: friendlyError(e) })
+      }
+    }
+  },
+
   async selectObject(name) {
     const { project, activeDbId } = get()
     if (!project || !activeDbId) return
+    sqlSeq++
     localStorage.setItem(lastObjectKey(project, activeDbId), name)
     set({
       activeObject: name,
+      consoleOpen: false,
       result: null,
       search: '',
       filters: {},
       sort: null,
       page: 0,
-      queryError: null
+      queryError: null,
+      sqlRunning: false
     })
     await get().refreshQuery()
+  },
+
+  openConsole(savedQueryId) {
+    if (savedQueryId) {
+      get().loadSavedQuery(savedQueryId)
+      return
+    }
+    set({ consoleOpen: true })
+  },
+
+  newQuery() {
+    sqlSeq++
+    set({
+      consoleOpen: true,
+      sqlText: '',
+      sqlResult: null,
+      sqlError: null,
+      sqlRunning: false,
+      sqlLoadedQueryId: null,
+      sqlLoadedQueryName: null
+    })
+  },
+
+  loadSavedQuery(id) {
+    const query = get().savedQueries.find((q) => q.id === id)
+    if (!query) return
+    sqlSeq++
+    set({
+      consoleOpen: true,
+      sqlText: query.sql,
+      sqlResult: null,
+      sqlError: null,
+      sqlRunning: false,
+      sqlLoadedQueryId: query.id,
+      sqlLoadedQueryName: query.name
+    })
+  },
+
+  setSqlText(value) {
+    set({ sqlText: value })
+  },
+
+  async runSql() {
+    const { project, activeDbId, sqlText, sqlRunning } = get()
+    if (!project || !activeDbId || sqlRunning) return
+    if (!sqlText.trim()) {
+      set({ sqlError: 'Enter a SQL statement.' })
+      return
+    }
+    const seq = ++sqlSeq
+    set({ sqlRunning: true, sqlError: null, sqlResult: null })
+    try {
+      const result = await window.ptnotes.database.runSql(project, activeDbId, sqlText)
+      if (seq !== sqlSeq || get().project !== project || get().activeDbId !== activeDbId) return
+      set({ sqlResult: result, sqlRunning: false })
+      if (result.hasWrite) {
+        try {
+          const schema = await window.ptnotes.database.schema(project, activeDbId)
+          if (seq === sqlSeq && get().project === project && get().activeDbId === activeDbId) {
+            set({ schema })
+            const objects = objectsOf(schema)
+            if (get().activeObject && !objects.some((o) => o.name === get().activeObject)) {
+              set({ activeObject: objects[0]?.name ?? null, result: null })
+            }
+          }
+        } catch {
+          // Schema refresh is best-effort after a write.
+        }
+        await get().refreshDatabases()
+      }
+    } catch (e) {
+      if (seq !== sqlSeq || get().project !== project || get().activeDbId !== activeDbId) return
+      set({ sqlRunning: false, sqlError: friendlyError(e) })
+    }
+  },
+
+  async saveQuery(input) {
+    const { project, activeDbId } = get()
+    if (!project || !activeDbId) return
+    const savedQueries = await window.ptnotes.database.saveQuery(project, activeDbId, input)
+    if (get().project !== project || get().activeDbId !== activeDbId) return
+    const wanted = input.name.trim().toLowerCase()
+    const saved = savedQueries.find((q) => q.name.toLowerCase() === wanted)
+    set({
+      savedQueries,
+      sqlLoadedQueryId: saved?.id ?? get().sqlLoadedQueryId,
+      sqlLoadedQueryName: saved?.name ?? get().sqlLoadedQueryName
+    })
+  },
+
+  async deleteQuery(id) {
+    const { project, activeDbId } = get()
+    if (!project || !activeDbId) return
+    const savedQueries = await window.ptnotes.database.deleteQuery(project, activeDbId, id)
+    if (get().project !== project || get().activeDbId !== activeDbId) return
+    set({
+      savedQueries,
+      sqlLoadedQueryId: get().sqlLoadedQueryId === id ? null : get().sqlLoadedQueryId,
+      sqlLoadedQueryName: get().sqlLoadedQueryId === id ? null : get().sqlLoadedQueryName
+    })
+  },
+
+  async saveView(input) {
+    const { project, activeDbId } = get()
+    if (!project || !activeDbId) return
+    const schema = await window.ptnotes.database.saveView(project, activeDbId, input)
+    if (get().project !== project || get().activeDbId !== activeDbId) return
+    set({ schema })
+    await get().refreshDatabases()
+    const target = schema.views.find(
+      (v) => v.name.toLowerCase() === input.name.trim().toLowerCase()
+    )
+    if (target) await get().selectObject(target.name)
+  },
+
+  async deleteView(name) {
+    const { project, activeDbId, activeObject } = get()
+    if (!project || !activeDbId) return
+    const schema = await window.ptnotes.database.deleteView(project, activeDbId, name)
+    if (get().project !== project || get().activeDbId !== activeDbId) return
+    set({ schema })
+    await get().refreshDatabases()
+    const objects = objectsOf(schema)
+    if (activeObject === name || !objects.some((o) => o.name === activeObject)) {
+      const next = objects[0]
+      if (next) await get().selectObject(next.name)
+      else {
+        sqlSeq++
+        set({
+          activeObject: null,
+          result: null,
+          search: '',
+          filters: {},
+          sort: null,
+          page: 0,
+          queryError: null,
+          loadingQuery: false,
+          consoleOpen: false
+        })
+      }
+    }
   },
 
   async refreshQuery() {
