@@ -53,6 +53,7 @@ export interface DatabaseState {
   sqlLoadedQueryName: string | null
   forms: DatabaseForm[]
   activeFormId: string | null
+  formNewRecordRequest: boolean
 
   loadProject: (project: string) => Promise<void>
   refreshDatabases: () => Promise<void>
@@ -66,6 +67,8 @@ export interface DatabaseState {
   selectForm: (id: string) => Promise<void>
   saveForm: (input: DatabaseSaveFormInput) => Promise<void>
   deleteForm: (id: string) => Promise<void>
+  requestNewFormRecord: () => void
+  consumeNewFormRecordRequest: () => void
   openConsole: (savedQueryId?: string) => void
   newQuery: () => void
   loadSavedQuery: (id: string) => void
@@ -129,6 +132,7 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
   sqlLoadedQueryName: null,
   forms: [],
   activeFormId: null,
+  formNewRecordRequest: false,
 
   async loadProject(project) {
     if (get().loadedProject === project && get().project === project) return
@@ -162,7 +166,8 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
             sqlLoadedQueryId: null,
             sqlLoadedQueryName: null,
             forms: [],
-            activeFormId: null
+            activeFormId: null,
+            formNewRecordRequest: false
           }
         : { loadingDatabases: true, error: null }
     )
@@ -202,7 +207,8 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
         sqlLoadedQueryId: null,
         sqlLoadedQueryName: null,
         forms: [],
-        activeFormId: null
+        activeFormId: null,
+        formNewRecordRequest: false
       })
     }
   },
@@ -274,7 +280,8 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
       sqlLoadedQueryId: null,
       sqlLoadedQueryName: null,
       forms: [],
-      activeFormId: null
+      activeFormId: null,
+      formNewRecordRequest: false
     })
     if (!id) return
     let schema: DatabaseSchema
@@ -356,6 +363,7 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
     set({
       activeObject: name,
       activeFormId: null,
+      formNewRecordRequest: false,
       consoleOpen: false,
       result: null,
       search: '',
@@ -377,6 +385,7 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
     set({
       activeFormId: id,
       activeObject: null,
+      formNewRecordRequest: false,
       consoleOpen: false,
       result: null,
       search: '',
@@ -414,12 +423,20 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
     })
   },
 
+  requestNewFormRecord() {
+    set({ formNewRecordRequest: true })
+  },
+
+  consumeNewFormRecordRequest() {
+    set({ formNewRecordRequest: false })
+  },
+
   openConsole(savedQueryId) {
     if (savedQueryId) {
       get().loadSavedQuery(savedQueryId)
       return
     }
-    set({ consoleOpen: true, activeFormId: null })
+    set({ consoleOpen: true, activeFormId: null, formNewRecordRequest: false })
   },
 
   newQuery() {
@@ -443,6 +460,7 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
     set({
       consoleOpen: true,
       activeFormId: null,
+      formNewRecordRequest: false,
       sqlText: query.sql,
       sqlResult: null,
       sqlError: null,

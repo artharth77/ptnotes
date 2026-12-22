@@ -12114,25 +12114,50 @@ li.activity-item:hover {
   gap: 6px;
 }
 
-.db-select {
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg);
-  color: var(--text);
-  font-size: 13px;
-  padding: 5px 7px;
+.db-picker-btn {
+  flex: 1;
   min-width: 0;
-  font-family: inherit;
+  padding: 6px 9px;
+  border-radius: 8px;
 }
 
-.db-select:focus {
+.db-dropdown-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.db-dropdown-btn > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.db-dropdown-btn > span:last-child {
+  flex-shrink: 0;
+  color: var(--text-dim);
+  font-size: 10px;
+  opacity: 0.7;
+}
+
+.db-dropdown-placeholder {
+  color: var(--text-faint);
+}
+
+.db-dropdown-btn:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.db-dropdown-btn:focus-visible {
   outline: none;
   border-color: var(--accent);
-}
-
-.db-db-select {
-  flex: 1;
-  font-weight: 600;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent);
 }
 
 .db-panel-error {
@@ -12174,6 +12199,27 @@ li.activity-item:hover {
   gap: 4px;
 }
 
+.db-section-toggle {
+  display: inline-flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 2px;
+  margin-left: -2px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.db-section-toggle:hover {
+  color: var(--text);
+}
+
 .db-section-count {
   font-size: 11px;
   font-weight: 500;
@@ -12202,11 +12248,6 @@ li.activity-item:hover {
 
 .db-object-item.active .note-item-title {
   color: var(--accent);
-}
-
-.db-object-cols {
-  font-size: 11px;
-  color: var(--text-faint);
 }
 
 .db-workspace {
@@ -12620,8 +12661,7 @@ li.activity-item:hover {
   text-align: left;
 }
 
-.db-column-row .text-field,
-.db-column-row .db-select {
+.db-column-row .text-field {
   padding: 5px 7px;
   min-width: 0;
   width: 100%;
@@ -12703,9 +12743,11 @@ li.activity-item:hover {
 }
 
 .db-console-query-select {
+  width: auto;
   max-width: 220px;
   padding: 4px 7px;
   font-size: 12px;
+  min-width: 0;
 }
 
 .db-console-shortcut {
@@ -12891,8 +12933,7 @@ li.activity-item:hover {
   min-width: 0;
 }
 
-.db-form-field .text-field,
-.db-form-field .db-select {
+.db-form-field .text-field {
   width: 100%;
   box-sizing: border-box;
 }
@@ -12926,8 +12967,7 @@ li.activity-item:hover {
   min-width: 0;
 }
 
-.db-form-modal-col .text-field,
-.db-form-modal-col .db-select {
+.db-form-modal-col .text-field {
   width: 100%;
   box-sizing: border-box;
 }
@@ -12971,8 +13011,7 @@ li.activity-item:hover {
   margin: 0;
 }
 
-.db-form-field-row .text-field,
-.db-form-field-row .db-select {
+.db-form-field-row .text-field {
   width: 100%;
   min-width: 0;
   box-sizing: border-box;

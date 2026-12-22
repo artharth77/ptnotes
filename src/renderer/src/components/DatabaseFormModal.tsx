@@ -4,6 +4,7 @@ import type { DatabaseForm, DatabaseFormColumns } from '@shared/databaseForms'
 import { useDatabaseStore } from '../store/useDatabaseStore'
 import { friendlyError } from '../errors'
 import { Modal } from './Modal'
+import { DropdownSelect } from './DropdownSelect'
 
 interface FieldDraft {
   column: string
@@ -136,38 +137,36 @@ export function FormModal({
           <label className="db-field-label" htmlFor="db-form-object">
             Bound table or view
           </label>
-          <select
+          <DropdownSelect
             id="db-form-object"
-            className="db-select"
             value={objectName}
+            options={[
+              ...(objectName && !objects.some((o) => o.name === objectName)
+                ? [{ value: objectName, label: `${objectName} (missing)` }]
+                : []),
+              ...objects.map((o) => ({ value: o.name, label: `${o.name} (${o.kind})` }))
+            ]}
+            onChange={changeObject}
+            placeholder={objects.length === 0 ? 'No tables or views' : 'Select table or view'}
             disabled={objects.length === 0}
-            onChange={(e) => changeObject(e.target.value)}
-          >
-            {objects.length === 0 && <option value="">No tables or views</option>}
-            {objectName && !objects.some((o) => o.name === objectName) && (
-              <option value={objectName}>{objectName} (missing)</option>
-            )}
-            {objects.map((o) => (
-              <option key={o.name} value={o.name}>
-                {o.name} ({o.kind})
-              </option>
-            ))}
-          </select>
+            ariaLabel="Bound table or view"
+          />
         </div>
         <div className="db-form-modal-col db-form-grid-col">
           <label className="db-field-label" htmlFor="db-form-columns">
             Grid columns
           </label>
-          <select
+          <DropdownSelect
             id="db-form-columns"
-            className="db-select"
-            value={columns}
-            onChange={(e) => changeColumns(Number(e.target.value) as DatabaseFormColumns)}
-          >
-            <option value={1}>1 column</option>
-            <option value={2}>2 columns</option>
-            <option value={3}>3 columns</option>
-          </select>
+            value={String(columns)}
+            options={[
+              { value: '1', label: '1 column' },
+              { value: '2', label: '2 columns' },
+              { value: '3', label: '3 columns' }
+            ]}
+            onChange={(next) => changeColumns(Number(next) as DatabaseFormColumns)}
+            ariaLabel="Grid columns"
+          />
         </div>
       </div>
 
@@ -199,22 +198,20 @@ export function FormModal({
                 disabled={!draft.include}
                 onChange={(e) => updateDraft(draft.column, { label: e.target.value })}
               />
-              <select
-                className="db-select"
-                value={Math.min(draft.span, columns)}
-                disabled={!draft.include}
-                onChange={(e) =>
+              <DropdownSelect
+                value={String(Math.min(draft.span, columns))}
+                options={Array.from({ length: columns }, (_, index) => ({
+                  value: String(index + 1),
+                  label: `${index + 1} col${index === 0 ? '' : 's'}`
+                }))}
+                onChange={(next) =>
                   updateDraft(draft.column, {
-                    span: Number(e.target.value) as DatabaseFormColumns
+                    span: Number(next) as DatabaseFormColumns
                   })
                 }
-              >
-                {Array.from({ length: columns }, (_, index) => index + 1).map((span) => (
-                  <option key={span} value={span}>
-                    {span} col{span === 1 ? '' : 's'}
-                  </option>
-                ))}
-              </select>
+                disabled={!draft.include}
+                ariaLabel="Field width"
+              />
             </div>
           ))}
         </div>

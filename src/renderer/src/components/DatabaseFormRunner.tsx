@@ -25,6 +25,7 @@ import { useDatabaseStore } from '../store/useDatabaseStore'
 import { friendlyError } from '../errors'
 import { ConfirmModal } from './Modal'
 import { MdiIcon } from './MdiIcon'
+import { DropdownSelect } from './DropdownSelect'
 import { FormModal } from './DatabaseFormModal'
 
 const PAGE_SIZE = 100
@@ -137,6 +138,8 @@ export function FormRunner({ form }: { form: DatabaseForm }): React.JSX.Element 
   const updateRow = useDatabaseStore((s) => s.updateRow)
   const deleteRow = useDatabaseStore((s) => s.deleteRow)
   const deleteForm = useDatabaseStore((s) => s.deleteForm)
+  const formNewRecordRequest = useDatabaseStore((s) => s.formNewRecordRequest)
+  const consumeNewFormRecordRequest = useDatabaseStore((s) => s.consumeNewFormRecordRequest)
 
   const boundObject = useMemo<DatabaseObject | null>(
     () =>
@@ -340,7 +343,18 @@ export function FormRunner({ form }: { form: DatabaseForm }): React.JSX.Element 
     }
   }
 
-  function beginNew(): void {
+  const runGuarded = useCallback(
+    (action: () => void): void => {
+      if (hasEdits) {
+        setDiscardAction(() => action)
+        return
+      }
+      action()
+    },
+    [hasEdits]
+  )
+
+  const beginNew = useCallback((): void => {
     const next = buildFieldValues(layoutFields)
     runGuarded(() => {
       setMode('new')
@@ -349,7 +363,13 @@ export function FormRunner({ form }: { form: DatabaseForm }): React.JSX.Element 
       setActionError('')
       setLoadError('')
     })
-  }
+  }, [layoutFields, runGuarded])
+
+  useEffect(() => {
+    if (!formNewRecordRequest || loading) return
+    consumeNewFormRecordRequest()
+    if (canEditRecords) beginNew()
+  }, [formNewRecordRequest, canEditRecords, loading, consumeNewFormRecordRequest, beginNew])
 
   function cancelNew(): void {
     runGuarded(() => {
@@ -374,14 +394,6 @@ export function FormRunner({ form }: { form: DatabaseForm }): React.JSX.Element 
       const target = mode === 'existing' ? Math.min(recordIndex, Math.max(0, total - 1)) : null
       void loadWindow(target === null ? 0 : Math.floor(target / PAGE_SIZE) * PAGE_SIZE, target)
     })
-  }
-
-  function runGuarded(action: () => void): void {
-    if (hasEdits) {
-      setDiscardAction(() => action)
-      return
-    }
-    action()
   }
 
   function setFieldValue(column: string, value: string): void {
@@ -679,16 +691,18 @@ export function FormRunner({ form }: { form: DatabaseForm }): React.JSX.Element 
                         <span className="db-row-field-type">{col.type || col.logicalType}</span>
                       </span>
                       {col.logicalType === 'boolean' ? (
-                        <select
-                          className="db-select"
+                        <DropdownSelect
                           value={values[col.name] ?? ''}
+                          options={[
+                            { value: '', label: '[NULL]' },
+                            { value: 'true', label: 'Yes' },
+                            { value: 'false', label: 'No' }
+                          ]}
+                          onChange={(next) => setFieldValue(col.name, next)}
                           disabled={disabled}
-                          onChange={(e) => setFieldValue(col.name, e.target.value)}
-                        >
-                          <option value="">(default / empty)</option>
-                          <option value="true">Yes</option>
-                          <option value="false">No</option>
-                        </select>
+                          title="Boolean value"
+                          ariaLabel="Boolean value"
+                        />
                       ) : col.logicalType === 'longtext' ? (
                         <textarea
                           className="text-field db-textarea db-form-textarea"

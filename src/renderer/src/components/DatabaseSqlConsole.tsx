@@ -5,6 +5,7 @@ import { useDatabaseStore } from '../store/useDatabaseStore'
 import { friendlyError } from '../errors'
 import { ConfirmModal, PromptModal } from './Modal'
 import { MdiIcon } from './MdiIcon'
+import { DropdownSelect } from './DropdownSelect'
 import { ColumnResizer, GridPager } from './DatabaseGridControls'
 import { useColumnWidths } from '../useColumnWidths'
 
@@ -261,21 +262,17 @@ export function DatabaseSqlConsole(): React.JSX.Element {
       <div className="db-console-editor-wrap">
         <div className="db-console-bar">
           {savedQueries.length > 0 && (
-            <select
-              className="db-select db-console-query-select"
+            <DropdownSelect
+              className="db-console-query-select"
               value={sqlLoadedQueryId ?? ''}
-              title="Load a saved query"
-              onChange={(e) => {
-                if (e.target.value) loadSavedQuery(e.target.value)
+              options={savedQueries.map((q) => ({ value: q.id, label: q.name }))}
+              onChange={(id) => {
+                if (id) loadSavedQuery(id)
               }}
-            >
-              <option value="">Saved queries…</option>
-              {savedQueries.map((q) => (
-                <option key={q.id} value={q.id}>
-                  {q.name}
-                </option>
-              ))}
-            </select>
+              placeholder="Saved queries…"
+              title="Load a saved query"
+              ariaLabel="Load a saved query"
+            />
           )}
           <span className="db-console-shortcut">
             ⌘/Ctrl+Enter run selection/all · ⌘/Ctrl+S save

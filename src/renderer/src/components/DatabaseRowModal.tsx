@@ -11,6 +11,7 @@ import {
 import { useDatabaseStore } from '../store/useDatabaseStore'
 import { friendlyError } from '../errors'
 import { Modal } from './Modal'
+import { DropdownSelect } from './DropdownSelect'
 
 export interface RowEditTarget {
   cells: DatabaseCell[]
@@ -176,11 +177,17 @@ export function RowModal({
                 <span className="db-row-field-type">{col.type || col.logicalType}</span>
               </span>
               {col.logicalType === 'boolean' ? (
-                <select className="db-select" value={val} onChange={(e) => set(e.target.value)}>
-                  <option value="">(default / empty)</option>
-                  <option value="true">Yes</option>
-                  <option value="false">No</option>
-                </select>
+                <DropdownSelect
+                  value={val}
+                  options={[
+                    { value: '', label: '[NULL]' },
+                    { value: 'true', label: 'Yes' },
+                    { value: 'false', label: 'No' }
+                  ]}
+                  onChange={set}
+                  title="Boolean value"
+                  ariaLabel="Boolean value"
+                />
               ) : col.logicalType === 'longtext' ? (
                 <textarea
                   className="text-field db-textarea"

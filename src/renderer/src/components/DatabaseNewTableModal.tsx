@@ -10,6 +10,7 @@ import { useDatabaseStore } from '../store/useDatabaseStore'
 import { friendlyError } from '../errors'
 import { Modal } from './Modal'
 import { MdiIcon } from './MdiIcon'
+import { DropdownSelect } from './DropdownSelect'
 
 interface ColumnDraft {
   key: number
@@ -187,23 +188,18 @@ function TableEditorModal({
                 placeholder="column name"
                 onChange={(e) => updateColumn(col.key, { name: e.target.value })}
               />
-              <select
-                className="db-select"
+              <DropdownSelect
                 value={col.type}
-                onChange={(e) =>
+                options={DATABASE_COLUMN_TYPES.map((t) => ({ value: t.id, label: t.label }))}
+                onChange={(next) =>
                   updateColumn(col.key, {
-                    type: e.target.value as DatabaseColumnType,
-                    autoIncrement:
-                      e.target.value === 'integer' && col.primaryKey ? col.autoIncrement : false
+                    type: next as DatabaseColumnType,
+                    autoIncrement: next === 'integer' && col.primaryKey ? col.autoIncrement : false
                   })
                 }
-              >
-                {DATABASE_COLUMN_TYPES.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.label}
-                  </option>
-                ))}
-              </select>
+                title="Column type"
+                ariaLabel="Column type"
+              />
               <input
                 className="text-field"
                 value={col.defaultValue}
