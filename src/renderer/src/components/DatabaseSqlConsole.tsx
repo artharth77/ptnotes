@@ -1,10 +1,14 @@
 import { useRef, useState } from 'react'
 import { mdiContentSaveOutline, mdiConsole, mdiPlay, mdiPlus, mdiTrashCanOutline } from '@mdi/js'
-import type { DatabaseCell } from '@shared/database'
+import type { DatabaseCell, DatabaseSqlResult } from '@shared/database'
 import { useDatabaseStore } from '../store/useDatabaseStore'
 import { friendlyError } from '../errors'
 import { ConfirmModal, PromptModal } from './Modal'
 import { MdiIcon } from './MdiIcon'
+import { ColumnResizer, GridPager } from './DatabaseGridControls'
+import { useColumnWidths } from '../useColumnWidths'
+
+const SQL_RESULT_PAGE_SIZE = 100
 
 function resultCell(cell: DatabaseCell): { text: string; className: string } {
   if (cell === null) return { text: 'NULL', className: 'db-cell db-null' }
@@ -13,6 +17,90 @@ function resultCell(cell: DatabaseCell): { text: string; className: string } {
   }
   if (typeof cell === 'number') return { text: String(cell), className: 'db-cell db-num' }
   return { text: cell, className: 'db-cell' }
+}
+
+function SqlResultGrid({
+  result,
+  statusText
+}: {
+  result: DatabaseSqlResult
+  statusText: string
+}): React.JSX.Element {
+  const [page, setPage] = useState(0)
+  const columnKeys = result.columns.map((_name, index) => String(index))
+  const columns = useColumnWidths(columnKeys)
+  const totalPages = Math.max(1, Math.ceil(result.rows.length / SQL_RESULT_PAGE_SIZE))
+  const safePage = Math.min(page, totalPages - 1)
+  const start = safePage * SQL_RESULT_PAGE_SIZE
+  const rows = result.rows.slice(start, start + SQL_RESULT_PAGE_SIZE)
+  const summary =
+    result.rows.length === 0
+      ? '0 of 0'
+      : `${start + 1}–${start + rows.length} of ${result.rows.length}`
+
+  return (
+    <>
+      <div className="db-console-status">
+        <span className="db-console-status-text">{statusText}</span>
+        <GridPager
+          summary={summary}
+          page={safePage + 1}
+          totalPages={totalPages}
+          canPrev={safePage > 0}
+          canNext={safePage < totalPages - 1}
+          onPrev={() => setPage(Math.max(0, safePage - 1))}
+          onNext={() => setPage(Math.min(totalPages - 1, safePage + 1))}
+        />
+      </div>
+      <div className="db-grid-wrap">
+        <table className="db-grid db-sql-result-grid">
+          <colgroup>
+            {columnKeys.map((key) => (
+              <col key={key} style={{ width: columns.widthFor(key) }} />
+            ))}
+            <col />
+          </colgroup>
+          <thead>
+            <tr>
+              {result.columns.map((name, index) => (
+                <th key={`${name}-${index}`} className="db-sql-th" title={name}>
+                  {name}
+                  <ColumnResizer
+                    columnKey={String(index)}
+                    label={name || `Column ${index + 1}`}
+                    controls={columns}
+                  />
+                </th>
+              ))}
+              <th className="db-grid-filler" aria-hidden="true" />
+            </tr>
+          </thead>
+          <tbody>
+            {result.rows.length === 0 && (
+              <tr>
+                <td className="db-grid-message" colSpan={result.columns.length + 1}>
+                  No rows returned.
+                </td>
+              </tr>
+            )}
+            {rows.map((row, rowIndex) => (
+              <tr key={start + rowIndex}>
+                {result.columns.map((_name, colIndex) => {
+                  const { text, className } = resultCell(row[colIndex] ?? null)
+                  return (
+                    <td key={colIndex} className={className} title={text}>
+                      {text}
+                    </td>
+                  )
+                })}
+                <td className="db-grid-filler" aria-hidden="true" />
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  )
 }
 
 export function DatabaseSqlConsole(): React.JSX.Element {
@@ -130,23 +218,25 @@ export function DatabaseSqlConsole(): React.JSX.Element {
           </span>
         </div>
         <div className="db-header-actions">
-          <button className="btn small" title="Start a new query" onClick={newQuery}>
-            <MdiIcon path={mdiPlus} size={14} /> New
+          <button className="icon-btn" title="Start a new query" onClick={newQuery}>
+            <MdiIcon path={mdiPlus} size={16} />
+            <span>New</span>
           </button>
           {sqlLoadedQueryId && (
             <button
-              className="btn small danger"
+              className="icon-btn danger"
               title="Delete this saved query"
               onClick={() => {
                 setDeleteError('')
                 setDeleteOpen(true)
               }}
             >
-              <MdiIcon path={mdiTrashCanOutline} size={14} /> Delete query
+              <MdiIcon path={mdiTrashCanOutline} size={16} />
+              <span>Delete query</span>
             </button>
           )}
           <button
-            className="btn small"
+            className="icon-btn"
             title="Save this query"
             disabled={!sqlText.trim() || sqlRunning}
             onClick={() => {
@@ -154,10 +244,12 @@ export function DatabaseSqlConsole(): React.JSX.Element {
               setSaveOpen(true)
             }}
           >
-            <MdiIcon path={mdiContentSaveOutline} size={14} /> Save query
+            <MdiIcon path={mdiContentSaveOutline} size={16} />
+            <span>Save query</span>
           </button>
-          <button className="btn primary small" disabled={sqlRunning} onClick={runFromEditor}>
-            <MdiIcon path={mdiPlay} size={14} /> {sqlRunning ? 'Running…' : 'Run'}
+          <button className="icon-btn" disabled={sqlRunning} onClick={runFromEditor}>
+            <MdiIcon path={mdiPlay} size={16} />
+            <span>{sqlRunning ? 'Running…' : 'Run'}</span>
           </button>
         </div>
       </div>
@@ -185,9 +277,6 @@ export function DatabaseSqlConsole(): React.JSX.Element {
               ))}
             </select>
           )}
-          <span className="db-console-hint">
-            One statement at a time · writes save a backup automatically
-          </span>
           <span className="db-console-shortcut">
             ⌘/Ctrl+Enter run selection/all · ⌘/Ctrl+S save
           </span>
@@ -216,41 +305,11 @@ export function DatabaseSqlConsole(): React.JSX.Element {
       {sqlError && <div className="db-action-error">{sqlError}</div>}
 
       <div className="db-console-result">
-        <div className="db-console-status">{statusText}</div>
-        {sqlResult && sqlResult.columns.length > 0 && (
-          <div className="db-grid-wrap">
-            <table className="db-grid db-sql-result-grid">
-              <thead>
-                <tr>
-                  {sqlResult.columns.map((name, index) => (
-                    <th key={`${name}-${index}`} className="db-sql-th" title={name}>
-                      {name}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {sqlResult.rows.length === 0 && (
-                  <tr>
-                    <td className="db-grid-message" colSpan={sqlResult.columns.length}>
-                      No rows returned.
-                    </td>
-                  </tr>
-                )}
-                {sqlResult.rows.map((row, rowIndex) => (
-                  <tr key={rowIndex}>
-                    {sqlResult.columns.map((_name, colIndex) => {
-                      const { text, className } = resultCell(row[colIndex] ?? null)
-                      return (
-                        <td key={colIndex} className={className} title={text}>
-                          {text}
-                        </td>
-                      )
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        {sqlResult && sqlResult.columns.length > 0 ? (
+          <SqlResultGrid result={sqlResult} statusText={statusText} />
+        ) : (
+          <div className="db-console-status">
+            <span className="db-console-status-text">{statusText}</span>
           </div>
         )}
       </div>

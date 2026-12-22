@@ -183,6 +183,8 @@ export function FormRunner({ form }: { form: DatabaseForm }): React.JSX.Element 
   const [deleteFormOpen, setDeleteFormOpen] = useState(false)
   const [deleteRecordOpen, setDeleteRecordOpen] = useState(false)
   const [discardAction, setDiscardAction] = useState<(() => void) | null>(null)
+  const [jumpValue, setJumpValue] = useState('')
+  const [jumpEditing, setJumpEditing] = useState(false)
   const loadSeq = useRef(0)
 
   const loadWindow = useCallback(
@@ -329,6 +331,15 @@ export function FormRunner({ form }: { form: DatabaseForm }): React.JSX.Element 
     runGuarded(() => navigate(target))
   }
 
+  function commitJump(): void {
+    const next = Number.parseInt(jumpValue, 10)
+    setJumpEditing(false)
+    setJumpValue('')
+    if (Number.isFinite(next) && next >= 1 && next <= total) {
+      requestNavigate(next - 1)
+    }
+  }
+
   function beginNew(): void {
     const next = buildFieldValues(layoutFields)
     runGuarded(() => {
@@ -459,59 +470,33 @@ export function FormRunner({ form }: { form: DatabaseForm }): React.JSX.Element 
         <div className="db-header-actions db-form-header-actions">
           {canLoad && (
             <button
-              className="btn small"
+              className="icon-btn"
               title="Refresh records"
               disabled={saving || loading}
               onClick={refreshCurrent}
             >
-              <MdiIcon path={mdiRefresh} size={14} /> Refresh
+              <MdiIcon path={mdiRefresh} size={16} />
+              <span>Refresh</span>
             </button>
           )}
           <button
-            className="btn small"
+            className="icon-btn"
             title="Edit form"
             disabled={saving}
             onClick={() => runGuarded(() => setEditOpen(true))}
           >
-            <MdiIcon path={mdiPencilOutline} size={14} /> Edit form
+            <MdiIcon path={mdiPencilOutline} size={16} />
+            <span>Edit form</span>
           </button>
           <button
-            className="btn small danger"
+            className="icon-btn danger"
             title="Delete form"
             disabled={saving}
             onClick={() => runGuarded(() => setDeleteFormOpen(true))}
           >
-            <MdiIcon path={mdiTrashCanOutline} size={14} /> Delete form
+            <MdiIcon path={mdiTrashCanOutline} size={16} />
+            <span>Delete form</span>
           </button>
-          {canEditRecords && mode === 'existing' && (
-            <button className="btn small" disabled={saving || loading} onClick={beginNew}>
-              <MdiIcon path={mdiPlus} size={14} /> New record
-            </button>
-          )}
-          {canEditRecords && mode === 'new' && total > 0 && (
-            <button className="btn small" disabled={saving} onClick={cancelNew}>
-              <MdiIcon path={mdiClose} size={14} /> Cancel new
-            </button>
-          )}
-          {canEditRecords && (
-            <button
-              className="btn primary small"
-              disabled={saving || loading || (mode === 'existing' && !hasEdits)}
-              onClick={() => void saveRecord()}
-            >
-              <MdiIcon path={mdiContentSaveOutline} size={14} />
-              {saving ? 'Saving…' : mode === 'new' ? 'Add record' : 'Save changes'}
-            </button>
-          )}
-          {canEditRecords && mode === 'existing' && (
-            <button
-              className="btn small danger"
-              disabled={saving || loading || !currentRowKey}
-              onClick={() => setDeleteRecordOpen(true)}
-            >
-              <MdiIcon path={mdiTrashCanOutline} size={14} /> Delete record
-            </button>
-          )}
         </div>
       </div>
 
@@ -519,17 +504,91 @@ export function FormRunner({ form }: { form: DatabaseForm }): React.JSX.Element 
 
       {canLoad && (
         <div className="db-toolbar db-form-toolbar">
-          <span className="db-form-toolbar-title">
-            {boundObject.kind === 'view' ? 'View' : 'Table'}: {boundObject.name}
-          </span>
+          {canEditRecords && (
+            <div className="db-icon-group">
+              {mode === 'existing' && (
+                <button
+                  className="icon-btn"
+                  title="New record"
+                  disabled={saving || loading}
+                  onClick={beginNew}
+                >
+                  <MdiIcon path={mdiPlus} size={16} />
+                </button>
+              )}
+              {mode === 'new' && total > 0 && (
+                <button
+                  className="icon-btn"
+                  title="Cancel new record"
+                  disabled={saving}
+                  onClick={cancelNew}
+                >
+                  <MdiIcon path={mdiClose} size={16} />
+                </button>
+              )}
+              <button
+                className="icon-btn"
+                title={mode === 'new' ? 'Add record' : 'Save changes'}
+                disabled={saving || loading || (mode === 'existing' && !hasEdits)}
+                onClick={() => void saveRecord()}
+              >
+                <MdiIcon path={mdiContentSaveOutline} size={16} />
+              </button>
+              {mode === 'existing' && (
+                <button
+                  className="icon-btn danger"
+                  title="Delete record"
+                  disabled={saving || loading || !currentRowKey}
+                  onClick={() => setDeleteRecordOpen(true)}
+                >
+                  <MdiIcon path={mdiTrashCanOutline} size={16} />
+                </button>
+              )}
+            </div>
+          )}
           <div className="db-toolbar-spacer" />
           {loadError && <span className="db-query-error">{loadError}</span>}
-          <span className="db-row-summary">
-            {mode === 'new'
-              ? `New record${total > 0 ? ` · ${total} total` : ''}`
-              : total === 0
-                ? '0 of 0'
-                : `Record ${recordIndex + 1} of ${total}`}
+          <span className="db-row-summary db-record-jump">
+            {mode === 'new' ? (
+              `New record${total > 0 ? ` · ${total} total` : ''}`
+            ) : total === 0 ? (
+              '0 of 0'
+            ) : (
+              <>
+                <span>Record</span>
+                <input
+                  className="db-record-jump-input"
+                  type="text"
+                  inputMode="numeric"
+                  aria-label="Record number"
+                  title={`Jump to record (1–${total})`}
+                  value={jumpEditing ? jumpValue : String(recordIndex + 1)}
+                  onFocus={(e) => {
+                    setJumpEditing(true)
+                    setJumpValue(String(recordIndex + 1))
+                    e.currentTarget.select()
+                  }}
+                  onChange={(e) => setJumpValue(e.target.value.replace(/[^0-9]/g, ''))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      commitJump()
+                      e.currentTarget.blur()
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault()
+                      setJumpEditing(false)
+                      setJumpValue('')
+                      e.currentTarget.blur()
+                    }
+                  }}
+                  onBlur={() => {
+                    setJumpEditing(false)
+                    setJumpValue('')
+                  }}
+                />
+                <span>of {total}</span>
+              </>
+            )}
           </span>
           <button
             className="icon-btn"

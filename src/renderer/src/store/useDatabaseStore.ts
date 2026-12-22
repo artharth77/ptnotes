@@ -94,6 +94,7 @@ export interface DatabaseState {
     objectName?: string
   ) => Promise<void>
   deleteRow: (key: DatabaseSqlParam[], objectName?: string) => Promise<void>
+  deleteRows: (keys: DatabaseSqlParam[][], objectName?: string) => Promise<void>
 }
 
 function objectsOf(schema: DatabaseSchema | null): DatabaseSchema['tables'] {
@@ -760,5 +761,39 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
     }
     await get().refreshQuery()
     await get().refreshDatabases()
+  },
+
+  async deleteRows(keys, objectName) {
+    const { project, activeDbId, activeObject } = get()
+    const object = objectName ?? activeObject
+    if (!project || !activeDbId || !object || keys.length === 0) return
+    let failure: unknown = null
+    for (const key of keys) {
+      try {
+        await window.ptnotes.database.deleteRow(project, activeDbId, {
+          object,
+          key
+        })
+      } catch (e) {
+        failure = e
+        break
+      }
+    }
+    if (get().project !== project || get().activeDbId !== activeDbId) {
+      if (failure) throw failure
+      return
+    }
+    await get().refreshQuery()
+    const after = get()
+    if (after.result && after.result.rows.length === 0 && after.page > 0) {
+      const lastPage =
+        after.result.total > 0 ? Math.max(0, Math.ceil(after.result.total / after.pageSize) - 1) : 0
+      if (lastPage !== after.page) {
+        set({ page: lastPage })
+        await get().refreshQuery()
+      }
+    }
+    await get().refreshDatabases()
+    if (failure) throw failure
   }
 }))

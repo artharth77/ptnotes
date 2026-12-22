@@ -1392,6 +1392,7 @@ try {
   const afterDeleteBackup = await store.deleteBackup(project, bk, manualBackups[0].filename)
   assert.ok(!afterDeleteBackup.some((b) => b.filename === manualBackups[0].filename))
   for (let i = 0; i < DATABASE_MAX_BACKUPS + 2; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 2))
     await store.createBackup(project, bk, `cap${i}`)
   }
   const cappedBackups = await store.listBackups(project, bk)
