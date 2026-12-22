@@ -1,5 +1,22 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **Data: project SQLite databases** — a fifth **Data** tab (`⌘/Ctrl+Shift+D`, or **Switch to Data** in the command palette) manages the `.db` files in `<project>/database/`: create, rename and delete databases (several per project), with a header picker, refresh/new buttons and a `⋮` menu for new/rename/delete plus **Backup / Restore**. The sidebar lists the SQL Console and collapsible **Tables**, **Views**, **Forms** and **Saved Queries** sections, each row with a right-click menu (new/edit/delete, plus **New record** for tables and forms and **Run query** for saved queries). All file access stays in the main process, and every call opens the database for a single statement and closes it again in `DELETE` journal mode, so a cloud drive can sync the folder.
+- **Data: table designer** — **New table** / **Edit table** design columns in a grid (name, type, default, primary key, required, unique, auto-increment). Editing an existing table rebuilds it from its `CREATE` SQL (copy → swap, backed up first) and keeps its rows, and renames update the object name bound forms use. Deleting a table asks for confirmation.
+- **Data: row browser** — tables and views open in a paged grid (100 rows per page) with search, per-column `contains` filters, sorting, drag-to-resize columns (double-click resets; widths persist per project + database + object) and horizontal scrolling. Rows select with click / Cmd-Ctrl-click / Shift-click, and the icon buttons beside the search box **Add**, **Edit** (exactly one selected) and **Delete** (the confirmation shows the count; a multi-row delete runs one statement per row). Double-click opens the row editor, and **BLOB** cells open a preview of images (≤2 MB), printable UTF-8 text (≤64 KB) or a hex dump.
+- **Data: views** — **New view** / **Edit view** wrap a `SELECT` in a real SQLite view (create, or drop and recreate); views browse read-only in the same grid with the same filters, sorting and BLOB preview.
+- **Data: SQL Console** — a monospace editor that runs **one statement at a time** (`⌘/Ctrl+Enter` runs the selection when there is one, otherwise the whole text; `⌘/Ctrl+S` saves the loaded query in place or opens **Save**). Results render in a resizable grid paged client-side (100 per page over the ≤500 returned rows), write statements report the affected count and the automatic backup, and **Saved queries** can be saved, overwritten, deleted and re-run from the console or the sidebar.
+- **Data: bound forms** — build a form over a table or view (included fields, labels, per-field width, 1–3 grid columns), then browse records one at a time with prev/next, an editable record-number jump box (Enter commits, Escape/blur cancels), **New record**, **Save** and **Delete**. Forms fall back gracefully when their object disappears.
+- **Data: automatic backups** — every schema change and writing SQL statement snapshots the database into `database/.backups/<name>/` (newest 10 kept). The **Backups** dialog lists them with size and time, creates a labelled manual backup, **Restores** (snapshotting the current state first, so a restore is reversible) and deletes them.
+- **AI & MCP: database tools** — the new **Database** toolset (enabled by default in Settings ▸ Toolsets) gives the assistant and module subagents `database_schema`, `database_query` and `database_execute`; writes require confirmation and run with an automatic backup. The built-in MCP server gains a **Database** category exposing the same tools to external clients, and the Data workspace refreshes itself after a chat or MCP write.
+
+### Changed
+
+- **Toolsets & MCP settings** — the Toolsets pane now lists **Browser** and **Database** alongside external MCP servers, and the MCP server's per-category toggles add **Database** (Notes / Kanban / Planner / Database) — off by default.
+
 ## [0.27.0] - 2026-12-16
 
 ### Added
