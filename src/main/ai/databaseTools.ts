@@ -222,11 +222,18 @@ export const databaseTools: PTTool[] = [
               id: f.id,
               name: f.name,
               object: f.object,
-              columns: f.columns,
-              fields: f.fields.map((field) => ({
-                column: field.column,
-                label: field.label,
-                span: field.span
+              page: f.layout.page,
+              elements: f.layout.elements.map((element) => ({
+                kind: element.kind,
+                x: element.x,
+                y: element.y,
+                w: element.w,
+                h: element.h,
+                ...(element.kind === 'input'
+                  ? { column: element.props.column, label: element.props.label }
+                  : element.kind === 'label'
+                    ? { column: element.props.column, text: element.props.text }
+                    : { action: element.props.action, text: element.props.text })
               }))
             }))
           }

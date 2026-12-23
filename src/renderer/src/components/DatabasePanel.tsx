@@ -98,7 +98,6 @@ export function DatabasePanel(): React.JSX.Element {
   const deleteForm = useDatabaseStore((s) => s.deleteForm)
   const deleteQuery = useDatabaseStore((s) => s.deleteQuery)
   const runSql = useDatabaseStore((s) => s.runSql)
-  const requestNewFormRecord = useDatabaseStore((s) => s.requestNewFormRecord)
 
   const [createOpen, setCreateOpen] = useState(false)
   const [createError, setCreateError] = useState('')
@@ -119,7 +118,6 @@ export function DatabasePanel(): React.JSX.Element {
   })
   const [editTable, setEditTable] = useState<DatabaseObject | null>(null)
   const [editView, setEditView] = useState<DatabaseObject | null>(null)
-  const [editForm, setEditForm] = useState<DatabaseForm | null>(null)
   const [addRowObject, setAddRowObject] = useState<DatabaseObject | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
@@ -175,17 +173,6 @@ export function DatabasePanel(): React.JSX.Element {
       window.removeEventListener('resize', close)
     }
   }, [menu])
-
-  function formEditable(form: DatabaseForm): boolean {
-    const object = schema
-      ? [...schema.tables, ...schema.views].find((o) => o.name === form.object)
-      : null
-    return (
-      object?.kind === 'table' &&
-      object.editable &&
-      form.fields.some((field) => object.columns.some((column) => column.name === field.column))
-    )
-  }
 
   async function handleDeleteObject(): Promise<void> {
     if (!deleteTarget || busy) return
@@ -690,18 +677,6 @@ export function DatabasePanel(): React.JSX.Element {
                   New form
                 </button>
                 <button
-                  className="note-menu-item"
-                  onClick={() => {
-                    closeMenu()
-                    setEditForm(menuTarget.form)
-                  }}
-                >
-                  <span className="note-menu-icon">
-                    <MdiIcon path={mdiPencilOutline} size={16} />
-                  </span>
-                  Edit form
-                </button>
-                <button
                   className="note-menu-item danger"
                   onClick={() => {
                     closeMenu()
@@ -716,26 +691,6 @@ export function DatabasePanel(): React.JSX.Element {
                     <MdiIcon path={mdiTrashCanOutline} size={16} />
                   </span>
                   Delete form
-                </button>
-                <div className="note-menu-sep" />
-                <button
-                  className="note-menu-item"
-                  disabled={!formEditable(menuTarget.form)}
-                  title={
-                    formEditable(menuTarget.form)
-                      ? undefined
-                      : 'This form is bound to a read-only object'
-                  }
-                  onClick={() => {
-                    const form = menuTarget.form
-                    closeMenu()
-                    void selectForm(form.id).then(() => requestNewFormRecord())
-                  }}
-                >
-                  <span className="note-menu-icon">
-                    <MdiIcon path={mdiPlus} size={16} />
-                  </span>
-                  New record
                 </button>
               </>
             )}
@@ -812,7 +767,6 @@ export function DatabasePanel(): React.JSX.Element {
       {newFormOpen && <FormModal onClose={() => setNewFormOpen(false)} />}
       {editTable && <EditTableModal object={editTable} onClose={() => setEditTable(null)} />}
       {editView && <ViewModal view={editView} onClose={() => setEditView(null)} />}
-      {editForm && <FormModal form={editForm} onClose={() => setEditForm(null)} />}
       {addRowObject && <RowModal object={addRowObject} onClose={() => setAddRowObject(null)} />}
       {deleteTarget && (
         <ConfirmModal

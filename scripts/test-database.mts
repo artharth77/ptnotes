@@ -30,10 +30,18 @@ import {
   validateDatabaseIdentifier
 } from '../src/shared/database'
 import {
-  normalizeFormColumns,
+  FORM_DEFAULT_PAGE_HEIGHT,
+  FORM_DEFAULT_PAGE_WIDTH,
+  FORM_INPUT_FIXED_HEIGHT,
+  FORM_LAYOUT_VERSION,
+  applyLabelRotation,
+  createEmptyFormLayout,
+  createFormElement,
+  isRequiredColumn,
   normalizeFormLayout,
   parseStoredFormLayout,
-  serializeFormLayout
+  serializeFormLayout,
+  validateDatabaseForm
 } from '../src/shared/databaseForms'
 import { DatabaseStore } from '../src/main/database/store'
 import { databaseTools } from '../src/main/ai/databaseTools'
@@ -478,32 +486,243 @@ const formLayoutObject = {
   editable: true,
   rowidName: 'rowid'
 }
-assert.equal(normalizeFormColumns(2), 2)
-assert.throws(() => normalizeFormColumns(4), /1, 2, or 3/)
-const formLayout = normalizeFormLayout(
-  {
-    columns: 2,
-    fields: [
-      { column: 'name', label: ' Full Name ', span: 5 },
-      { column: 'id', span: 0 }
-    ]
-  },
-  formLayoutObject
+assert.deepEqual(createEmptyFormLayout(), {
+  version: FORM_LAYOUT_VERSION,
+  page: { width: FORM_DEFAULT_PAGE_WIDTH, height: FORM_DEFAULT_PAGE_HEIGHT },
+  elements: []
+})
+const labelElement = createFormElement('label', 2, 3, 'label-1')
+const inputElement = createFormElement('input', 4, 8, 'input-1')
+const buttonElement = createFormElement('button', 6, 20, 'button-1')
+assert.equal(labelElement.kind, 'label')
+assert.equal(labelElement.x, 2)
+assert.equal(labelElement.y, 3)
+assert.equal(inputElement.kind, 'input')
+assert.equal(buttonElement.kind, 'button')
+const formLayout = normalizeFormLayout({
+  version: FORM_LAYOUT_VERSION,
+  page: { width: 100, height: 120 },
+  elements: [
+    { ...labelElement, props: { ...labelElement.props, text: ' Name ', bold: true } },
+    {
+      ...inputElement,
+      props: { ...inputElement.props, column: 'name', label: ' Full Name ', labelPosition: 'left' }
+    },
+    buttonElement
+  ]
+})
+assert.equal(formLayout.elements.length, 3)
+assert.equal(formLayout.elements[0].kind === 'label' && formLayout.elements[0].props.text, ' Name ')
+assert.equal(
+  formLayout.elements[1].kind === 'input' && formLayout.elements[1].props.labelPosition,
+  'left'
 )
-assert.equal(formLayout.columns, 2)
-assert.deepEqual(formLayout.fields, [
-  { column: 'name', label: 'Full Name', span: 2 },
-  { column: 'id', label: 'id', span: 1 }
-])
 assert.deepEqual(parseStoredFormLayout(serializeFormLayout(formLayout)), formLayout)
-assert.throws(() => normalizeFormLayout({ fields: [] }, formLayoutObject), /at least one field/)
 assert.throws(
-  () => normalizeFormLayout({ fields: [{ column: 'missing' }] }, formLayoutObject),
-  /Column not found/
+  () => normalizeFormLayout({ version: 2, page: { width: 100, height: 120 }, elements: [] }),
+  /Unsupported form layout version/
 )
 assert.throws(
-  () => normalizeFormLayout({ fields: [{ column: 'id' }, { column: 'id' }] }, formLayoutObject),
-  /more than once/
+  () => normalizeFormLayout({ version: 1, page: { width: 5, height: 120 }, elements: [] }),
+  /at least/
+)
+assert.throws(
+  () =>
+    normalizeFormLayout({
+      version: 1,
+      page: { width: 100, height: 120 },
+      elements: [{ id: 'x', kind: 'bogus', x: 0, y: 0, w: 2, h: 2 }]
+    }),
+  /Unsupported form element/
+)
+assert.throws(
+  () =>
+    normalizeFormLayout({
+      version: 1,
+      page: { width: 100, height: 120 },
+      elements: [labelElement, labelElement]
+    }),
+  /Duplicate form element id/
+)
+const fixedHeightLayout = normalizeFormLayout({
+  version: FORM_LAYOUT_VERSION,
+  page: { width: 100, height: 120 },
+  elements: [{ ...inputElement, h: 20 }]
+})
+assert.equal(fixedHeightLayout.elements[0].h, FORM_INPUT_FIXED_HEIGHT)
+
+const rotationPage = { width: 100, height: 120 }
+const rotatableLabel = { ...labelElement, x: 20, y: 30, w: 24, h: 8 }
+const rotated90 = applyLabelRotation(rotatableLabel, 90, rotationPage)
+assert.deepEqual(
+  { x: rotated90.x, y: rotated90.y, w: rotated90.w, h: rotated90.h },
+  { x: 28, y: 22, w: 8, h: 24 }
+)
+assert.equal(rotated90.props.rotation, 90)
+const rotated270 = applyLabelRotation(rotated90, 270, rotationPage)
+assert.deepEqual(
+  { x: rotated270.x, y: rotated270.y, w: rotated270.w, h: rotated270.h },
+  { x: 28, y: 22, w: 8, h: 24 }
+)
+assert.equal(rotated270.props.rotation, 270)
+const rotatedBack = applyLabelRotation(rotated270, 0, rotationPage)
+assert.deepEqual(
+  { x: rotatedBack.x, y: rotatedBack.y, w: rotatedBack.w, h: rotatedBack.h },
+  { x: 20, y: 30, w: 24, h: 8 }
+)
+const rotated180 = applyLabelRotation(rotatableLabel, 180, rotationPage)
+assert.deepEqual(
+  { x: rotated180.x, y: rotated180.y, w: rotated180.w, h: rotated180.h },
+  { x: 20, y: 30, w: 24, h: 8 }
+)
+
+const validationTable = {
+  ...formLayoutObject,
+  columns: [
+    ...formLayoutObject.columns,
+    {
+      name: 'email',
+      type: 'TEXT',
+      logicalType: 'text' as const,
+      notNull: true,
+      defaultValue: null,
+      primaryKey: false,
+      primaryKeyOrder: 0,
+      autoIncrement: false,
+      unique: false
+    },
+    {
+      name: 'avatar',
+      type: 'BLOB',
+      logicalType: 'blob' as const,
+      notNull: false,
+      defaultValue: null,
+      primaryKey: false,
+      primaryKeyOrder: 0,
+      autoIncrement: false,
+      unique: false
+    }
+  ]
+}
+assert.equal(isRequiredColumn(validationTable.columns[1]), false)
+assert.equal(isRequiredColumn(validationTable.columns[2]), true)
+assert.equal(isRequiredColumn({ ...validationTable.columns[2], defaultValue: "'x'" }), false)
+
+const emptyValidation = validateDatabaseForm(
+  { object: 'people', layout: createEmptyFormLayout() },
+  validationTable
+)
+assert.equal(emptyValidation.errors.length, 1)
+assert.match(emptyValidation.errors[0].message, /Required column "email"/)
+assert.equal(emptyValidation.warnings.length, 0)
+
+const missingBindingValidation = validateDatabaseForm(
+  {
+    object: 'people',
+    layout: {
+      ...createEmptyFormLayout(),
+      elements: [{ ...inputElement, props: { ...inputElement.props, column: null } }]
+    }
+  },
+  validationTable
+)
+assert.ok(missingBindingValidation.errors.some((issue) => /must be bound/.test(issue.message)))
+
+const boundEmailLayout = {
+  ...createEmptyFormLayout(),
+  elements: [
+    {
+      ...inputElement,
+      props: { ...inputElement.props, column: 'email', label: 'Email' }
+    }
+  ]
+}
+const warningValidation = validateDatabaseForm(
+  { object: 'people', layout: boundEmailLayout },
+  validationTable
+)
+assert.equal(warningValidation.errors.length, 0)
+assert.equal(warningValidation.warnings.length, 1)
+assert.match(warningValidation.warnings[0].message, /no Save/)
+
+const completeValidation = validateDatabaseForm(
+  {
+    object: 'people',
+    layout: {
+      ...boundEmailLayout,
+      elements: [
+        ...boundEmailLayout.elements,
+        { ...buttonElement, props: { action: 'save', text: 'Save' } }
+      ]
+    }
+  },
+  validationTable
+)
+assert.equal(completeValidation.errors.length, 0)
+assert.equal(completeValidation.warnings.length, 0)
+
+const duplicateValidation = validateDatabaseForm(
+  {
+    object: 'people',
+    layout: {
+      ...boundEmailLayout,
+      elements: [
+        ...boundEmailLayout.elements,
+        {
+          ...inputElement,
+          id: 'input-2',
+          props: { ...inputElement.props, column: 'email' }
+        }
+      ]
+    }
+  },
+  validationTable
+)
+assert.ok(duplicateValidation.errors.some((issue) => /more than one control/.test(issue.message)))
+
+const blobValidation = validateDatabaseForm(
+  {
+    object: 'people',
+    layout: {
+      ...createEmptyFormLayout(),
+      elements: [
+        {
+          ...inputElement,
+          props: { ...inputElement.props, column: 'avatar' }
+        }
+      ]
+    }
+  },
+  validationTable
+)
+assert.ok(blobValidation.errors.some((issue) => /does not support/.test(issue.message)))
+
+const outOfBoundsValidation = validateDatabaseForm(
+  {
+    object: 'people',
+    layout: {
+      ...boundEmailLayout,
+      elements: [{ ...boundEmailLayout.elements[0], x: 99, w: 35 }]
+    }
+  },
+  validationTable
+)
+assert.ok(
+  outOfBoundsValidation.errors.some((issue) => /must fit inside the page/.test(issue.message))
+)
+
+const fixedHeightValidation = validateDatabaseForm(
+  {
+    object: 'people',
+    layout: {
+      ...boundEmailLayout,
+      elements: [{ ...boundEmailLayout.elements[0], h: 4 }]
+    }
+  },
+  validationTable
+)
+assert.ok(
+  fixedHeightValidation.errors.some((issue) => /must keep a fixed height/.test(issue.message))
 )
 
 // ---- authorizer ----
@@ -1159,7 +1378,7 @@ try {
   await store.deleteView(project, created.id, 'view_base_view')
   await store.deleteTable(project, created.id, 'view_base_renamed')
 
-  // Forms are stored in the database file and follow table/view renames.
+  // Forms are stored in the database file and follow table renames.
   assert.deepEqual(await store.listForms(project, created.id), [])
   await store.createTable(project, created.id, {
     name: 'form_target',
@@ -1178,28 +1397,48 @@ try {
     name: 'form_target_view',
     select: 'SELECT id, title FROM form_target'
   })
+  const targetLayout = {
+    ...createEmptyFormLayout(),
+    elements: [
+      {
+        ...labelElement,
+        id: 'target-title-label',
+        props: { ...labelElement.props, text: 'Title' }
+      },
+      {
+        ...inputElement,
+        id: 'target-title-input',
+        x: 16,
+        y: 8,
+        w: 40,
+        h: 6,
+        props: { ...inputElement.props, column: 'title', label: 'Title' }
+      },
+      {
+        ...buttonElement,
+        id: 'target-save',
+        x: 16,
+        y: 20,
+        props: { ...buttonElement.props, action: 'save', text: 'Save' }
+      }
+    ]
+  }
   const savedForms = await store.saveForm(project, created.id, {
     name: 'Target Details',
     object: 'form_target',
-    columns: 2,
-    fields: [{ column: 'title', label: 'Title', span: 2 }, { column: 'active' }, { column: 'body' }]
+    layout: targetLayout
   })
   assert.equal(savedForms.length, 1)
   const targetForm = savedForms[0]
   assert.equal(targetForm.name, 'Target Details')
   assert.equal(targetForm.object, 'form_target')
-  assert.equal(targetForm.columns, 2)
-  assert.deepEqual(targetForm.fields, [
-    { column: 'title', label: 'Title', span: 2 },
-    { column: 'active', label: 'active', span: 1 },
-    { column: 'body', label: 'body', span: 1 }
-  ])
+  assert.deepEqual(targetForm.layout, normalizeFormLayout(targetLayout))
   await assert.rejects(
     () =>
       store.saveForm(project, created.id, {
         name: 'target details',
         object: 'form_target',
-        fields: [{ column: 'title' }]
+        layout: createEmptyFormLayout()
       }),
     /already exists/
   )
@@ -1208,39 +1447,51 @@ try {
       store.saveForm(project, created.id, {
         name: 'Bad Object',
         object: 'missing_table',
-        fields: [{ column: 'title' }]
+        layout: createEmptyFormLayout()
       }),
-    /Table or view not found/
+    /Table not found/
   )
   await assert.rejects(
     () =>
       store.saveForm(project, created.id, {
-        name: 'Bad Field',
-        object: 'form_target',
-        fields: [{ column: 'missing_column' }]
+        name: 'View Form',
+        object: 'form_target_view',
+        layout: createEmptyFormLayout()
       }),
-    /Column not found/
+    /Table not found/
   )
+  await assert.rejects(
+    () =>
+      store.saveForm(project, created.id, {
+        id: targetForm.id,
+        name: 'Target Form',
+        object: 'form_target_view',
+        layout: createEmptyFormLayout()
+      }),
+    /cannot be changed/
+  )
+  const editedLayout = {
+    ...createEmptyFormLayout(),
+    elements: [
+      {
+        ...inputElement,
+        id: 'target-title-input',
+        props: { ...inputElement.props, column: 'title', label: 'Name' }
+      }
+    ]
+  }
   const editedForms = await store.saveForm(project, created.id, {
     id: targetForm.id,
     name: 'Target Form',
     object: 'form_target',
-    columns: 1,
-    fields: [{ column: 'title', label: 'Name', span: 3 }]
+    layout: editedLayout
   })
   assert.equal(editedForms.length, 1)
   assert.equal(editedForms[0].id, targetForm.id)
   assert.equal(editedForms[0].name, 'Target Form')
-  assert.equal(editedForms[0].columns, 1)
-  assert.deepEqual(editedForms[0].fields, [{ column: 'title', label: 'Name', span: 1 }])
+  assert.deepEqual(editedForms[0].layout, normalizeFormLayout(editedLayout))
   assert.equal(editedForms[0].createdAt, targetForm.createdAt)
-
-  const withViewForm = await store.saveForm(project, created.id, {
-    name: 'View Form',
-    object: 'form_target_view',
-    fields: [{ column: 'title', label: 'Title' }]
-  })
-  assert.equal(withViewForm.length, 2)
+  assert.equal(editedForms[0].updatedAt >= targetForm.updatedAt, true)
 
   const renamedFormSchema = await store.alterTable(project, created.id, {
     object: 'form_target',
@@ -1265,32 +1516,17 @@ try {
     afterTableRenameForms.find((f) => f.id === targetForm.id)?.object,
     'form_target_renamed'
   )
-  const renamedViewSchema = await store.saveView(project, created.id, {
-    object: 'form_target_view',
-    name: 'form_target_view_renamed',
-    select: 'SELECT id, title FROM form_target_renamed'
-  })
-  assert.ok(findDatabaseObject(renamedViewSchema, 'form_target_view_renamed'))
-  const afterViewRenameForms = await store.listForms(project, created.id)
-  assert.equal(
-    afterViewRenameForms.find((f) => f.name === 'View Form')?.object,
-    'form_target_view_renamed'
-  )
-  const rowsViaView = await store.query(project, created.id, {
-    object: 'form_target_view_renamed'
-  })
-  assert.equal(rowsViaView.total, 1)
 
   const withTempForm = await store.saveForm(project, created.id, {
     name: 'Temp Form',
     object: 'form_target_renamed',
-    fields: [{ column: 'title' }]
+    layout: createEmptyFormLayout()
   })
-  assert.equal(withTempForm.length, 3)
+  assert.equal(withTempForm.length, 2)
   const tempForm = withTempForm.find((f) => f.name === 'Temp Form')
   assert.ok(tempForm)
-  assert.equal((await store.deleteForm(project, created.id, tempForm.id)).length, 2)
-  await store.deleteView(project, created.id, 'form_target_view_renamed')
+  assert.equal((await store.deleteForm(project, created.id, tempForm.id)).length, 1)
+  await store.deleteView(project, created.id, 'form_target_view')
   const afterViewDeleteForms = await store.listForms(project, created.id)
   assert.deepEqual(
     afterViewDeleteForms.map((f) => f.name),
@@ -1299,7 +1535,7 @@ try {
   await store.deleteTable(project, created.id, 'form_target_renamed')
   assert.deepEqual(await store.listForms(project, created.id), [])
   await assert.rejects(
-    () => store.runSql(project, created.id, 'SELECT * FROM _ptnotes_forms'),
+    () => store.runSql(project, created.id, 'SELECT * FROM _ptnotes_forms_v1'),
     /prohibited|not authorized/
   )
 
@@ -1653,19 +1889,27 @@ try {
   await store.saveForm(project, 'team-db', {
     name: 'Person Form',
     object: 'people',
-    fields: [{ column: 'name', label: 'Full name' }]
+    layout: {
+      ...createEmptyFormLayout(),
+      elements: [
+        {
+          ...inputElement,
+          props: { ...inputElement.props, column: 'name', label: 'Full name' }
+        }
+      ]
+    }
   })
 
   // internal tables stay unauthorized through both tools
   res = await run('database_query', {
     database: 'team-db',
-    sql: 'SELECT * FROM _ptnotes_forms'
+    sql: 'SELECT * FROM _ptnotes_forms_v1'
   })
   assert.equal(res.ok, false)
   assert.match(String(res.error), /prohibited|not authorized/)
   res = await run('database_execute', {
     database: 'team-db',
-    sql: 'DROP TABLE _ptnotes_forms'
+    sql: 'DROP TABLE _ptnotes_forms_v1'
   })
   assert.equal(res.ok, false)
   assert.match(String(res.error), /prohibited|not authorized/)

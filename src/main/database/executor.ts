@@ -34,6 +34,7 @@ import {
   type DatabaseSqlResult
 } from '@shared/database'
 import {
+  createEmptyFormLayout,
   normalizeFormLayout,
   parseStoredFormLayout,
   serializeFormLayout,
@@ -353,7 +354,7 @@ function metaCounts(db: DatabaseSync): { tableCount: number; viewCount: number }
 }
 
 const SAVED_QUERY_TABLE = '_ptnotes_queries'
-const FORMS_TABLE = '_ptnotes_forms'
+const FORMS_TABLE = '_ptnotes_forms_v1'
 
 function savedQueryTableExists(db: DatabaseSync): boolean {
   const row = db
@@ -464,14 +465,14 @@ function ensureFormsTable(db: DatabaseSync): void {
 )`)
 }
 
-function mapStoredForm(row: FormRow): DatabaseForm {
+function mapStoredForm(row: FormRow): DatabaseForm | null {
   const layout = parseStoredFormLayout(row.layout)
+  if (!layout) return null
   return {
     id: row.id,
     name: row.name,
     object: row.object_name,
-    columns: layout.columns,
-    fields: layout.fields,
+    layout,
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at)
   }
@@ -484,7 +485,7 @@ function listForms(db: DatabaseSync): DatabaseForm[] {
       `SELECT id, name, object_name, layout, created_at, updated_at FROM ${quoteIdent(FORMS_TABLE)} ORDER BY name COLLATE NOCASE`
     )
     .all() as unknown as FormRow[]
-  return rows.map(mapStoredForm)
+  return rows.map(mapStoredForm).filter((form): form is DatabaseForm => form !== null)
 }
 
 function saveFormInPlace(
@@ -493,13 +494,32 @@ function saveFormInPlace(
   input: DatabaseSaveFormInput
 ): DatabaseForm[] {
   const schema = loadSchema(db, dbId)
-  const objectName = String(input.object ?? '').trim()
-  const object = findDatabaseObject(schema, objectName)
-  if (!object) throw new Error(`Table or view not found: ${objectName}`)
-  const name = validateDatabaseIdentifier(String(input.name ?? ''), 'Form name')
-  const layout = normalizeFormLayout(input, object)
-  const layoutJson = serializeFormLayout(layout)
   const requestedId = String(input.id ?? '').trim()
+  const name = validateDatabaseIdentifier(String(input.name ?? ''), 'Form name')
+  if (requestedId && !formsTableExists(db)) throw new Error('Form not found.')
+  const existing = requestedId
+    ? (db
+        .prepare(`SELECT id, object_name, layout FROM ${quoteIdent(FORMS_TABLE)} WHERE id = ?`)
+        .get(requestedId) as unknown as
+        { id: string; object_name: string; layout: string } | undefined)
+    : undefined
+  if (requestedId && !existing) throw new Error('Form not found.')
+  const requestedObject = String(input.object ?? '').trim()
+  if (existing && requestedObject && requestedObject !== existing.object_name) {
+    throw new Error("A form's bound table cannot be changed.")
+  }
+  const objectName = existing ? existing.object_name : requestedObject
+  const object = findDatabaseObject(schema, objectName)
+  if (!object || object.kind !== 'table') throw new Error(`Table not found: ${objectName}`)
+  if (!object.editable) {
+    throw new Error(
+      `Table "${object.name}" cannot be edited because it has no usable row identity.`
+    )
+  }
+  const existingLayout = existing ? parseStoredFormLayout(existing.layout) : null
+  const rawLayout = input.layout ?? existingLayout ?? createEmptyFormLayout()
+  const layout = normalizeFormLayout(rawLayout)
+  const layoutJson = serializeFormLayout(layout)
   ensureFormsTable(db)
   const existingByName = db
     .prepare(`SELECT id FROM ${quoteIdent(FORMS_TABLE)} WHERE name = ? COLLATE NOCASE AND id <> ?`)
@@ -508,13 +528,10 @@ function saveFormInPlace(
     throw new Error(`A form named "${name}" already exists.`)
   }
   const now = Date.now()
-  if (requestedId) {
-    const info = db
-      .prepare(
-        `UPDATE ${quoteIdent(FORMS_TABLE)} SET name = ?, object_name = ?, layout = ?, updated_at = ? WHERE id = ?`
-      )
-      .run(name, object.name, layoutJson, now, requestedId)
-    if (Number(info.changes) === 0) throw new Error('Form not found.')
+  if (existing) {
+    db.prepare(
+      `UPDATE ${quoteIdent(FORMS_TABLE)} SET name = ?, layout = ?, updated_at = ? WHERE id = ?`
+    ).run(name, layoutJson, now, requestedId)
   } else {
     db.prepare(
       `INSERT INTO ${quoteIdent(FORMS_TABLE)} (id, name, object_name, layout, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`

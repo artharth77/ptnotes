@@ -470,12 +470,7 @@ export function DatabaseWorkspace(): React.JSX.Element {
   if (activeFormId) {
     const activeForm = forms.find((f) => f.id === activeFormId) ?? null
     if (activeForm) {
-      const formObject =
-        [...schema.tables, ...schema.views].find((o) => o.name === activeForm.object) ?? null
-      const formKey = `${activeForm.id}:${activeForm.updatedAt}:${activeForm.object}:${
-        formObject?.columns.map((c) => `${c.name}:${c.type}`).join('|') ?? ''
-      }`
-      return <FormRunner key={formKey} form={activeForm} />
+      return <FormRunner key={activeForm.id} form={activeForm} />
     }
     return (
       <div className="db-workspace db-workspace-empty">
