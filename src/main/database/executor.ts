@@ -13,6 +13,7 @@ import {
   DATABASE_SQL_MAX_ROWS,
   findDatabaseObject,
   friendlyDatabaseError,
+  isFormOptionQuerySql,
   isPotentiallyWriteSql,
   logicalTypeFromDeclared,
   normalizeSqlStatement,
@@ -35,10 +36,15 @@ import {
 } from '@shared/database'
 import {
   createEmptyFormLayout,
+  FORM_OPTION_QUERY_DEFAULT_LIMIT,
+  FORM_OPTION_QUERY_MAX_LIMIT,
   normalizeFormLayout,
+  parseSqlPlaceholders,
   parseStoredFormLayout,
   serializeFormLayout,
   type DatabaseForm,
+  type DatabaseFormOptionQueryInput,
+  type DatabaseFormOptionQueryResult,
   type DatabaseSaveFormInput
 } from '@shared/databaseForms'
 import type { DatabaseOp } from './protocol'
@@ -106,6 +112,27 @@ export function installAuthorizer(db: DatabaseSync): void {
       // SELECT action names the object in arg1; ALTER/INDEX/TRIGGER carry the
       // table in arg2 as well, so guard both when present.
       if (isInternalName(arg1) || isInternalName(arg2)) return constants.SQLITE_DENY
+    }
+    return constants.SQLITE_OK
+  })
+}
+
+const READ_ONLY_ACTIONS = new Set<number>([
+  constants.SQLITE_SELECT,
+  constants.SQLITE_READ,
+  constants.SQLITE_FUNCTION,
+  constants.SQLITE_RECURSIVE
+])
+
+export function installReadOnlyAuthorizer(db: DatabaseSync): void {
+  db.setAuthorizer((action, arg1, arg2) => {
+    if (action === constants.SQLITE_FUNCTION) {
+      const fn = String(arg2 ?? '').toLowerCase()
+      return DENIED_FUNCTIONS.has(fn) ? constants.SQLITE_DENY : constants.SQLITE_OK
+    }
+    if (!READ_ONLY_ACTIONS.has(action)) return constants.SQLITE_DENY
+    if (action === constants.SQLITE_READ && (isInternalName(arg1) || isInternalName(arg2))) {
+      return constants.SQLITE_DENY
     }
     return constants.SQLITE_OK
   })
@@ -569,6 +596,52 @@ function withInternalAccess<T>(db: DatabaseSync, fn: () => T): T {
   }
 }
 
+function runFormOptionQuery(
+  db: DatabaseSync,
+  input: DatabaseFormOptionQueryInput
+): DatabaseFormOptionQueryResult {
+  const statement = normalizeSqlStatement(String(input.sql ?? ''))
+  if (!isFormOptionQuerySql(statement)) {
+    throw new Error('Option queries must be a single SELECT or WITH statement.')
+  }
+  const parsed = parseSqlPlaceholders(statement)
+  if (parsed.hasUnsupported) {
+    throw new Error('Use named placeholders like :column_name in option queries.')
+  }
+  const rawParams = input.params && typeof input.params === 'object' ? input.params : {}
+  const bind: Record<string, DatabaseSqlParam> = {}
+  for (const name of parsed.names) {
+    const raw = rawParams[name]
+    if (raw === null || raw === undefined) bind[`:${name}`] = null
+    else if (typeof raw === 'string') bind[`:${name}`] = raw
+    else if (typeof raw === 'number' && Number.isFinite(raw)) bind[`:${name}`] = raw
+    else if (typeof raw === 'boolean') bind[`:${name}`] = raw ? 1 : 0
+    else bind[`:${name}`] = null
+  }
+  const stmt = db.prepare(statement)
+  const columns = stmt.columns().map((column) => column.name)
+  if (columns.length < 1 || columns.length > 2) {
+    throw new Error('Option queries must return one or two columns.')
+  }
+  if (input.prepareOnly) return { columns, rows: [], truncated: false }
+  const rawLimit = Number(input.limit)
+  const limit = Number.isFinite(rawLimit)
+    ? Math.min(FORM_OPTION_QUERY_MAX_LIMIT, Math.max(1, Math.trunc(rawLimit)))
+    : FORM_OPTION_QUERY_DEFAULT_LIMIT
+  stmt.setReturnArrays(true)
+  const rows: DatabaseCell[][] = []
+  let truncated = false
+  const iterable = parsed.names.length > 0 ? stmt.iterate(bind) : stmt.iterate()
+  for (const raw of iterable) {
+    if (rows.length >= limit) {
+      truncated = true
+      break
+    }
+    rows.push((raw as unknown as unknown[]).map(normalizeCell))
+  }
+  return { columns, rows, truncated }
+}
+
 function runSqlStatement(db: DatabaseSync, sql: string): DatabaseSqlResult {
   const statement = normalizeSqlStatement(sql)
   const hasWrite = isPotentiallyWriteSql(statement)
@@ -836,10 +909,12 @@ export function executeDatabaseOp(dbPath: string, op: DatabaseOp): unknown {
     op.kind === 'readBlob' ||
     op.kind === 'queriesList' ||
     op.kind === 'formsList' ||
+    op.kind === 'formOptionQuery' ||
     sqlReadOnly
   const db = openConfigured(dbPath, { readOnly, foreignKeys: op.kind !== 'alterTable' })
   try {
-    if (!internalOp) installAuthorizer(db)
+    if (op.kind === 'formOptionQuery') installReadOnlyAuthorizer(db)
+    else if (!internalOp) installAuthorizer(db)
     try {
       switch (op.kind) {
         case 'meta':
@@ -969,6 +1044,8 @@ export function executeDatabaseOp(dbPath: string, op: DatabaseOp): unknown {
           return saveFormInPlace(db, dbId, op.input)
         case 'deleteForm':
           return deleteFormInPlace(db, op.id)
+        case 'formOptionQuery':
+          return runFormOptionQuery(db, op.input)
         default:
           return null
       }

@@ -229,11 +229,23 @@ export const databaseTools: PTTool[] = [
                 y: element.y,
                 w: element.w,
                 h: element.h,
-                ...(element.kind === 'input'
-                  ? { column: element.props.column, label: element.props.label }
-                  : element.kind === 'label'
-                    ? { column: element.props.column, text: element.props.text }
-                    : { action: element.props.action, text: element.props.text })
+                ...(element.kind === 'label'
+                  ? { column: element.props.column, text: element.props.text }
+                  : element.kind === 'button'
+                    ? { action: element.props.action, text: element.props.text }
+                    : element.kind === 'separator'
+                      ? { orientation: element.props.orientation }
+                      : element.kind === 'frame'
+                        ? { label: element.props.label }
+                        : 'column' in element.props
+                          ? {
+                              column: element.props.column,
+                              label: element.props.label,
+                              ...(element.kind === 'dropdown' || element.kind === 'segment'
+                                ? { optionSource: element.props.options.kind }
+                                : {})
+                            }
+                          : {})
               }))
             }))
           }

@@ -24,7 +24,8 @@ export function DropdownSelect({
   title,
   disabled = false,
   className,
-  ariaLabel
+  ariaLabel,
+  tabIndex
 }: {
   id?: string
   value: string
@@ -35,6 +36,7 @@ export function DropdownSelect({
   disabled?: boolean
   className?: string
   ariaLabel?: string
+  tabIndex?: number
 }): React.JSX.Element {
   const btnRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
@@ -127,6 +129,7 @@ export function DropdownSelect({
         className={`text-field db-dropdown-btn${className ? ` ${className}` : ''}`}
         title={title}
         disabled={disabled}
+        tabIndex={tabIndex}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={ariaLabel}

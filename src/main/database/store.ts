@@ -26,7 +26,12 @@ import {
   type DatabaseSqlResult,
   type DatabaseUpdateRowInput
 } from '@shared/database'
-import type { DatabaseForm, DatabaseSaveFormInput } from '@shared/databaseForms'
+import type {
+  DatabaseForm,
+  DatabaseFormOptionQueryInput,
+  DatabaseFormOptionQueryResult,
+  DatabaseSaveFormInput
+} from '@shared/databaseForms'
 import { runDatabaseOp } from './runner'
 
 /**
@@ -381,5 +386,17 @@ export class DatabaseStore {
   async deleteForm(project: string, id: string, formId: string): Promise<DatabaseForm[]> {
     const path = await this.requireDb(project, id)
     return (await runDatabaseOp(path, { kind: 'deleteForm', id: formId })) as DatabaseForm[]
+  }
+
+  async runFormOptionQuery(
+    project: string,
+    id: string,
+    input: DatabaseFormOptionQueryInput
+  ): Promise<DatabaseFormOptionQueryResult> {
+    const path = await this.requireDb(project, id)
+    return (await runDatabaseOp(path, {
+      kind: 'formOptionQuery',
+      input
+    })) as DatabaseFormOptionQueryResult
   }
 }

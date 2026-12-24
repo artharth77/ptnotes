@@ -10,12 +10,16 @@ import {
   mdiArrowDownBold,
   mdiArrowUpBold,
   mdiButtonCursor,
+  mdiCalendarOutline,
+  mdiCheckboxMarkedOutline,
   mdiCheckCircleOutline,
   mdiClose,
   mdiContentCopy,
   mdiContentSaveOutline,
   mdiDeleteOutline,
   mdiDragHorizontalVariant,
+  mdiFormDropdown,
+  mdiFormTextarea,
   mdiFormTextbox,
   mdiFormatAlignCenter,
   mdiFormatAlignLeft,
@@ -24,49 +28,90 @@ import {
   mdiFormatItalic,
   mdiFormatUnderline,
   mdiLabelOutline,
+  mdiMinus,
+  mdiRectangleOutline,
   mdiRedo,
   mdiUndo,
   mdiViewGridOutline,
-  mdiViewListOutline
+  mdiViewListOutline,
+  mdiViewSequentialOutline
 } from '@mdi/js'
-import type { DatabaseColumn, DatabaseObject } from '@shared/database'
+import type { DatabaseColumn, DatabaseObject, DatabaseSqlParam } from '@shared/database'
 import {
+  applyFieldLabelPosition,
   applyLabelRotation,
+  applySeparatorOrientation,
   buttonDefaultText,
+  controlSupportsColumn,
   createFormElement,
+  elementBoundColumn,
   elementDisplayName,
   FORM_BUTTON_ACTIONS,
   FORM_CELL_PX,
   FORM_ELEMENT_DEFAULT_SIZE,
-  FORM_ELEMENT_MIN_SIZE,
   FORM_ELEMENT_NAMES,
   FORM_MIN_PAGE_CELLS,
+  FORM_PALETTE_COLORS,
+  FORM_PALETTE_HUES,
   formElementFixedHeight,
-  inputSupportsColumn,
+  formElementFixedWidth,
+  formElementMinSize,
+  formPaletteCssVar,
+  formSqlParamFromValue,
+  formStaticOptionsForColumn,
+  isEditableElement,
+  isOptionElement,
   isRequiredColumn,
   labelSupportsColumn,
+  parseSqlPlaceholders,
+  reconcileSqlParams,
+  runtimeOptionsFromQueryResult,
+  sqlPlaceholderNameForColumn,
   type DatabaseForm,
   type FormAlign,
+  type FormBindingElement,
   type FormButtonAction,
   type FormElement,
   type FormElementKind,
-  type FormInputElement,
+  type FormFieldPropsBase,
   type FormLabelPosition,
   type FormLabelRotation,
   type FormLabelSize,
   type FormLayout,
+  type FormOptionElement,
+  type FormOptionSource,
+  type FormOptionSourceKind,
   type FormPage,
+  type FormPaletteColor,
   type FormValidationResult
 } from '@shared/databaseForms'
 import { useDatabaseStore } from '../store/useDatabaseStore'
 import { friendlyError } from '../errors'
 import { MdiIcon } from './MdiIcon'
-import { DropdownSelect } from './DropdownSelect'
+import { DropdownSelect, type DropdownSelectOption } from './DropdownSelect'
 
-const CONTROL_KINDS: FormElementKind[] = ['label', 'input', 'button']
+const CONTROL_KINDS: FormElementKind[] = [
+  'label',
+  'input',
+  'textarea',
+  'checkbox',
+  'dropdown',
+  'segment',
+  'calendar',
+  'separator',
+  'frame',
+  'button'
+]
 const CONTROL_ICONS: Record<FormElementKind, string> = {
   label: mdiLabelOutline,
   input: mdiFormTextbox,
+  textarea: mdiFormTextarea,
+  checkbox: mdiCheckboxMarkedOutline,
+  dropdown: mdiFormDropdown,
+  segment: mdiViewSequentialOutline,
+  calendar: mdiCalendarOutline,
+  separator: mdiMinus,
+  frame: mdiRectangleOutline,
   button: mdiButtonCursor
 }
 const ALIGN_ICONS: Record<FormAlign, string> = {
@@ -78,6 +123,16 @@ const ALIGN_LABELS: Record<FormAlign, string> = {
   left: 'Align left',
   center: 'Align center',
   right: 'Align right'
+}
+const LABEL_POSITION_OPTIONS: Array<{ value: FormLabelPosition; label: string }> = [
+  { value: 'top', label: 'Top' },
+  { value: 'left', label: 'Left' },
+  { value: 'right', label: 'Right' },
+  { value: 'bottom', label: 'Bottom' }
+]
+
+function justifyForAlign(align: FormAlign): 'flex-start' | 'center' | 'flex-end' {
+  return align === 'center' ? 'center' : align === 'right' ? 'flex-end' : 'flex-start'
 }
 const PALETTE_KEY = 'ptnotes:formDesigner:paletteView'
 const PANEL_WIDTH_KEY = 'ptnotes:formDesigner:panelWidth'
@@ -112,6 +167,28 @@ function columnTypeLabel(column: DatabaseColumn): string {
   return column.type || column.logicalType
 }
 
+function paletteColorLabel(color: FormPaletteColor): string {
+  if (color === 'none') return 'None'
+  const [hue, tone] = color.split('-')
+  const hueLabel = FORM_PALETTE_HUES.find((item) => item.id === hue)?.label ?? hue
+  return `${hueLabel} ${tone}`
+}
+
+function insertSqlPlaceholderText(
+  sql: string,
+  textarea: HTMLTextAreaElement | null,
+  placeholder: string
+): string {
+  const focused = textarea && document.activeElement === textarea
+  const start = focused ? (textarea.selectionStart ?? sql.length) : sql.length
+  const end = focused ? (textarea.selectionEnd ?? sql.length) : sql.length
+  const before = sql.slice(0, start)
+  const after = sql.slice(end)
+  const lead = before && !/[\s(,]$/.test(before) ? ' ' : ''
+  const trail = after && !/^[\s),;]/.test(after) ? ' ' : ''
+  return `${before}${lead}${placeholder}${trail}${after}`
+}
+
 function draftSnapshot(name: string, layout: FormLayout): string {
   return JSON.stringify({ name, layout })
 }
@@ -137,9 +214,50 @@ function ElementPreview({
   element: FormElement
   table: DatabaseObject | null
 }): React.JSX.Element {
-  const boundColumnName =
-    element.kind === 'label' || element.kind === 'input' ? element.props.column : null
+  const boundColumnName = elementBoundColumn(element)
   const column = table?.columns.find((item) => item.name === boundColumnName) ?? null
+
+  function fieldPreview(
+    kind: 'input' | 'textarea' | 'checkbox' | 'dropdown' | 'segment' | 'calendar',
+    p: {
+      label: string
+      labelPosition: FormLabelPosition
+      align: FormAlign
+      column: string | null
+    },
+    fallback: string,
+    control: React.ReactNode,
+    boxClass = ''
+  ): React.JSX.Element {
+    const label = p.label.trim() || p.column || fallback
+    const isCheckbox = kind === 'checkbox'
+    const labelStyle = isCheckbox
+      ? undefined
+      : { textAlign: p.align, justifyContent: justifyForAlign(p.align) }
+    return (
+      <div
+        className={`db-fd-input-preview db-fd-input-label-${p.labelPosition} db-fd-preview-${kind}`}
+      >
+        <span className="db-fd-input-preview-label" style={labelStyle}>
+          {label}
+          {column && isRequiredColumn(column) ? <span className="db-required"> *</span> : null}
+        </span>
+        <div className={`db-fd-input-preview-box${boxClass ? ` ${boxClass}` : ''}`}>{control}</div>
+      </div>
+    )
+  }
+
+  function optionPreviewLabels(source: FormOptionElement['props']['options']): string[] {
+    let labels: string[] = []
+    if (source.kind === 'sql') return ['SQL options']
+    if (column) labels = formStaticOptionsForColumn(column, source).map((option) => option.label)
+    if (labels.length === 0 && source.kind === 'yesNo') labels = ['Yes', 'No']
+    if (labels.length === 0 && source.kind === 'static') {
+      labels = source.options.map((option) => option.label.trim() || option.value).filter(Boolean)
+    }
+    return labels
+  }
+
   if (element.kind === 'label') {
     const p = element.props
     const text = p.column ? `{${p.column}}` : p.text || 'Label'
@@ -165,25 +283,133 @@ function ElementPreview({
   }
   if (element.kind === 'input') {
     const p = element.props
-    const label = p.label.trim() || p.column || 'Input'
+    return fieldPreview(
+      'input',
+      p,
+      'Input',
+      <span>{p.placeholder || (column ? columnTypeLabel(column) : 'Input')}</span>
+    )
+  }
+  if (element.kind === 'textarea') {
+    const p = element.props
+    return fieldPreview(
+      'textarea',
+      p,
+      'Text area',
+      <span>{p.placeholder || (column ? columnTypeLabel(column) : 'Long text')}</span>,
+      'is-textarea'
+    )
+  }
+  if (element.kind === 'checkbox') {
+    const p = element.props
+    return fieldPreview(
+      'checkbox',
+      p,
+      'Checkbox',
+      <span
+        className={`db-fd-checkbox-preview-control${p.style === 'switch' ? ' is-switch' : ''}`}
+        aria-hidden
+      />,
+      'is-checkbox'
+    )
+  }
+  if (element.kind === 'dropdown') {
+    const p = element.props
+    const labels = optionPreviewLabels(p.options)
+    return fieldPreview(
+      'dropdown',
+      p,
+      'Dropdown',
+      <>
+        <span>{labels[0] ?? 'Select…'}</span>
+        <span className="db-fd-dropdown-arrow" aria-hidden>
+          ▾
+        </span>
+      </>,
+      'is-dropdown'
+    )
+  }
+  if (element.kind === 'segment') {
+    const p = element.props
+    const labels = optionPreviewLabels(p.options)
+    const shown = labels.length > 0 ? labels : ['Option 1', 'Option 2']
+    return fieldPreview(
+      'segment',
+      p,
+      'Segment buttons',
+      <span className="db-fd-segment-preview">
+        {shown.slice(0, 4).map((label, index) => (
+          <span key={`${label}-${index}`} className="db-fd-segment-chip">
+            {label}
+          </span>
+        ))}
+        {shown.length > 4 && <span className="db-fd-segment-chip">+{shown.length - 4}</span>}
+      </span>,
+      'is-segment'
+    )
+  }
+  if (element.kind === 'calendar') {
+    const p = element.props
+    return fieldPreview(
+      'calendar',
+      p,
+      'Calendar',
+      <span>{column?.logicalType === 'datetime' ? 'YYYY-MM-DD HH:mm' : 'YYYY-MM-DD'}</span>,
+      'is-calendar'
+    )
+  }
+  if (element.kind === 'separator') {
+    return <div className={`db-fd-separator-preview ${element.props.orientation}`} aria-hidden />
+  }
+  if (element.kind === 'frame') {
+    const p = element.props
     return (
       <div
-        className={`db-fd-input-preview db-fd-input-label-${p.labelPosition}`}
-        style={{ textAlign: p.align }}
+        className="db-fd-frame-preview"
+        style={{
+          backgroundColor: formPaletteCssVar(p.fill),
+          borderColor: formPaletteCssVar(p.border)
+        }}
       >
-        <span className="db-fd-input-preview-label">
-          {label}
-          {column && isRequiredColumn(column) ? <span className="db-required"> *</span> : null}
-        </span>
-        <div className="db-fd-input-preview-box" style={{ textAlign: p.align }}>
-          <span>{p.placeholder || (column ? columnTypeLabel(column) : 'Input')}</span>
-        </div>
+        {p.label.trim() && <span className="db-fd-frame-preview-label">{p.label}</span>}
       </div>
     )
   }
   return (
     <div className="db-fd-button-preview">
       {element.props.text || buttonDefaultText(element.props.action)}
+    </div>
+  )
+}
+
+function FormPalettePicker({
+  label,
+  value,
+  onChange
+}: {
+  label: string
+  value: FormPaletteColor
+  onChange: (color: FormPaletteColor) => void
+}): React.JSX.Element {
+  return (
+    <div className="db-fd-field">
+      <span className="db-field-label">{label}</span>
+      <div className="db-fd-palette-colors" role="group" aria-label={label}>
+        {FORM_PALETTE_COLORS.map((color) => (
+          <button
+            key={color}
+            type="button"
+            className={`db-fd-color-swatch${value === color ? ' active' : ''}${
+              color === 'none' ? ' is-none' : ''
+            }`}
+            style={{ background: formPaletteCssVar(color) }}
+            title={paletteColorLabel(color)}
+            aria-label={paletteColorLabel(color)}
+            aria-pressed={value === color}
+            onClick={() => onChange(color)}
+          />
+        ))}
+      </div>
     </div>
   )
 }
@@ -233,6 +459,8 @@ export function FormDesigner({
   onDismissIssues: () => void
 }): React.JSX.Element {
   const autosaveForm = useDatabaseStore((s) => s.autosaveForm)
+  const project = useDatabaseStore((s) => s.project)
+  const activeDbId = useDatabaseStore((s) => s.activeDbId)
   const [name, setName] = useState(initialName)
   const [layout, setLayout] = useState<FormLayout>(() => cloneLayout(initialLayout))
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -256,7 +484,15 @@ export function FormDesigner({
   } | null>(null)
   const [draggingRowId, setDraggingRowId] = useState<string | null>(null)
   const [dropTarget, setDropTarget] = useState<{ id: string; before: boolean } | null>(null)
+  const [sqlPreview, setSqlPreview] = useState<{
+    elementId: string
+    status: 'idle' | 'running' | 'ok' | 'error'
+    message: string
+    rows: string[]
+  } | null>(null)
+  const [previewParamValues, setPreviewParamValues] = useState<Record<string, string>>({})
   const panelRef = useRef<HTMLDivElement>(null)
+  const sqlTextareaRef = useRef<HTMLTextAreaElement>(null)
   const layoutRef = useRef(layout)
   const latestRef = useRef({ name, layout })
   const pastRef = useRef<FormLayout[]>([])
@@ -474,10 +710,19 @@ export function FormDesigner({
     const id = newElementId()
     const x = clamp(copy.x + 1, 0, Math.max(0, currentLayout.page.width - copy.w))
     const y = clamp(copy.y + 1, 0, Math.max(0, currentLayout.page.height - copy.h))
-    const nextElement: FormElement =
-      copy.kind === 'input'
-        ? { ...copy, id, x, y, props: { ...copy.props, column: null, label: '' } }
-        : { ...copy, id, x, y }
+    const nextElement: FormElement = isEditableElement(copy)
+      ? ({
+          ...copy,
+          id,
+          x,
+          y,
+          props: {
+            ...copy.props,
+            column: null,
+            label: copy.props.label === copy.props.column ? '' : copy.props.label
+          }
+        } as FormElement)
+      : { ...copy, id, x, y }
     updateLayout((previous) => ({ ...previous, elements: [...previous.elements, nextElement] }))
     setSelectedId(id)
   }, [selected, updateLayout])
@@ -535,12 +780,14 @@ export function FormDesigner({
     const startY = event.clientY
     const origin = { x: element.x, y: element.y, w: element.w, h: element.h }
     let changed = false
-    const minSize = FORM_ELEMENT_MIN_SIZE[element.kind]
-    const fixedHeight = formElementFixedHeight(element.kind)
+    const minSize = formElementMinSize(element)
+    const fixedHeight = formElementFixedHeight(element.kind, element.props)
+    const fixedWidth = formElementFixedWidth(element.kind, element.props)
 
     function onMove(moveEvent: PointerEvent): void {
-      const dx = Math.round((moveEvent.clientX - startX) / FORM_CELL_PX)
+      const rawDx = Math.round((moveEvent.clientX - startX) / FORM_CELL_PX)
       const rawDy = Math.round((moveEvent.clientY - startY) / FORM_CELL_PX)
+      const dx = mode === 'resize' && fixedWidth !== null ? 0 : rawDx
       const dy = mode === 'move' || fixedHeight === null ? rawDy : 0
       if (!changed && dx === 0 && dy === 0) return
       if (!changed) {
@@ -561,11 +808,13 @@ export function FormDesigner({
             }
             return {
               ...item,
-              w: clamp(
-                origin.w + dx,
-                minSize.w,
-                Math.max(minSize.w, previous.page.width - origin.x)
-              ),
+              w:
+                fixedWidth ??
+                clamp(
+                  origin.w + dx,
+                  minSize.w,
+                  Math.max(minSize.w, previous.page.width - origin.x)
+                ),
               h:
                 fixedHeight ??
                 clamp(
@@ -755,12 +1004,12 @@ export function FormDesigner({
     updateElement(selectedId, updater, record)
   }
 
-  function changeInputColumn(element: FormInputElement, nextColumn: string): void {
+  function changeBindingColumn(element: FormBindingElement, nextColumn: string): void {
     const next = nextColumn || null
     const previousColumn = element.props.column
     updateSelectedElement((current) =>
-      current.kind === 'input'
-        ? {
+      isEditableElement(current)
+        ? ({
             ...current,
             props: {
               ...current.props,
@@ -770,7 +1019,32 @@ export function FormDesigner({
                   ? (next ?? '')
                   : current.props.label
             }
-          }
+          } as FormElement)
+        : current
+    )
+  }
+
+  function updateEditableProps(patch: Partial<FormFieldPropsBase>): void {
+    updateSelectedElement((current) =>
+      isEditableElement(current)
+        ? ({ ...current, props: { ...current.props, ...patch } } as FormElement)
+        : current
+    )
+  }
+
+  function updateOptionSource(updater: (source: FormOptionSource) => FormOptionSource): void {
+    setSqlPreview((current) => (current?.elementId === selectedId ? null : current))
+    updateSelectedElement((current) =>
+      isOptionElement(current)
+        ? { ...current, props: { ...current.props, options: updater(current.props.options) } }
+        : current
+    )
+  }
+
+  function changeFieldLabelPosition(next: FormLabelPosition): void {
+    updateSelectedElement((current) =>
+      isEditableElement(current)
+        ? applyFieldLabelPosition(current, next, layoutRef.current.page)
         : current
     )
   }
@@ -802,12 +1076,449 @@ export function FormDesigner({
 
   const selectedColumn = useMemo(() => {
     if (!selected) return null
-    const columnName =
-      selected.kind === 'input' || selected.kind === 'label' ? selected.props.column : null
+    const columnName = elementBoundColumn(selected)
     return columnName ? (columns.find((column) => column.name === columnName) ?? null) : null
   }, [selected, columns])
 
+  const representedColumns = useMemo(() => {
+    const names = new Set<string>()
+    for (const element of layout.elements) {
+      const bound = elementBoundColumn(element)
+      if (bound) names.add(bound)
+    }
+    return columns.filter((column) => names.has(column.name))
+  }, [layout.elements, columns])
+
+  function renderBindingColumnField(element: FormBindingElement): React.JSX.Element {
+    const current = element.props.column
+    const options = [
+      { value: '', label: 'Select a column…' },
+      ...(current && !columns.some((column) => column.name === current)
+        ? [{ value: current, label: `${current} (missing)` }]
+        : []),
+      ...columns
+        .filter((column) => controlSupportsColumn(element.kind, column) || column.name === current)
+        .map((column) => ({
+          value: column.name,
+          label: `${column.name} · ${columnTypeLabel(column)}${isRequiredColumn(column) ? ' *' : ''}`
+        }))
+    ]
+    return (
+      <div className="db-fd-field">
+        <label className="db-field-label" htmlFor={`db-fd-${element.kind}-column`}>
+          Column
+        </label>
+        <DropdownSelect
+          id={`db-fd-${element.kind}-column`}
+          value={current ?? ''}
+          options={options}
+          onChange={(next) => changeBindingColumn(element, next)}
+          ariaLabel={`${FORM_ELEMENT_NAMES[element.kind]} column`}
+        />
+        {current && !selectedColumn && (
+          <span className="db-fd-field-error">Column no longer exists on this table.</span>
+        )}
+        {selectedColumn && !controlSupportsColumn(element.kind, selectedColumn) && (
+          <span className="db-fd-field-error">
+            {FORM_ELEMENT_NAMES[element.kind]} does not support {columnTypeLabel(selectedColumn)}{' '}
+            columns.
+          </span>
+        )}
+      </div>
+    )
+  }
+
+  function renderBindingLabelField(element: FormBindingElement): React.JSX.Element {
+    return (
+      <div className="db-fd-field">
+        <label className="db-field-label" htmlFor={`db-fd-${element.kind}-label`}>
+          Label text
+        </label>
+        <input
+          id={`db-fd-${element.kind}-label`}
+          className="text-field"
+          value={element.props.label}
+          placeholder={element.props.column ?? 'Column name'}
+          onChange={(event) => updateEditableProps({ label: event.target.value })}
+        />
+      </div>
+    )
+  }
+
+  function renderBindingLabelAndAlign(element: FormBindingElement): React.JSX.Element {
+    const labelPositionField = (
+      <div className="db-fd-field">
+        <label className="db-field-label" htmlFor={`db-fd-${element.kind}-label-pos`}>
+          Label position
+        </label>
+        <DropdownSelect
+          id={`db-fd-${element.kind}-label-pos`}
+          value={element.props.labelPosition}
+          options={LABEL_POSITION_OPTIONS}
+          onChange={(next) => changeFieldLabelPosition(next as FormLabelPosition)}
+          ariaLabel="Label position"
+        />
+      </div>
+    )
+    if (element.kind === 'checkbox') return labelPositionField
+    return (
+      <div className="db-fd-field-row">
+        {labelPositionField}
+        <div className="db-fd-field">
+          <span className="db-field-label">Alignment</span>
+          <AlignSegment
+            value={element.props.align}
+            onChange={(align) => updateEditableProps({ align })}
+          />
+        </div>
+      </div>
+    )
+  }
+
+  async function runSqlPreview(element: FormOptionElement): Promise<void> {
+    const source = element.props.options
+    if (!project || !activeDbId) {
+      setSqlPreview({
+        elementId: element.id,
+        status: 'error',
+        message: 'Open this form from a database to test its query.',
+        rows: []
+      })
+      return
+    }
+    const parsed = parseSqlPlaceholders(source.sql)
+    const params: Record<string, DatabaseSqlParam> = {}
+    for (const name of parsed.names) {
+      const raw = previewParamValues[`${element.id}:${name}`] ?? ''
+      const param = source.params.find((item) => item.name === name)
+      const column = param?.column
+        ? (columns.find((item) => item.name === param.column) ?? null)
+        : null
+      params[name] = raw === '' ? null : column ? formSqlParamFromValue(column, raw) : raw
+    }
+    setSqlPreview({
+      elementId: element.id,
+      status: 'running',
+      message: 'Testing query…',
+      rows: []
+    })
+    try {
+      const result = await window.ptnotes.database.runFormOptionQuery(project, activeDbId, {
+        sql: source.sql,
+        params,
+        limit: 20
+      })
+      const options = runtimeOptionsFromQueryResult(result)
+      const rows = options
+        .slice(0, 5)
+        .map((option) =>
+          option.isNull
+            ? '(NULL)'
+            : option.label === String(option.value)
+              ? option.label
+              : `${option.label} → ${String(option.value)}`
+        )
+      setSqlPreview({
+        elementId: element.id,
+        status: 'ok',
+        message: `${result.rows.length} row${result.rows.length === 1 ? '' : 's'} · ${
+          result.columns.length
+        } column${result.columns.length === 1 ? '' : 's'}${result.truncated ? ' · truncated' : ''}`,
+        rows
+      })
+    } catch (error) {
+      setSqlPreview({
+        elementId: element.id,
+        status: 'error',
+        message: friendlyError(error),
+        rows: []
+      })
+    }
+  }
+
+  function insertPlaceholder(element: FormOptionElement, columnName: string): void {
+    const name = sqlPlaceholderNameForColumn(
+      columnName,
+      element.props.options.params.map((param) => param.name)
+    )
+    const nextSql = insertSqlPlaceholderText(
+      element.props.options.sql,
+      sqlTextareaRef.current,
+      `:${name}`
+    )
+    setSqlPreview((current) => (current?.elementId === element.id ? null : current))
+    updateSelectedElement((current) => {
+      if (!isOptionElement(current)) return current
+      const nextParams = reconcileSqlParams(nextSql, [
+        ...current.props.options.params,
+        { name, column: columnName }
+      ])
+      return {
+        ...current,
+        props: {
+          ...current.props,
+          options: { ...current.props.options, sql: nextSql, params: nextParams }
+        }
+      }
+    })
+  }
+
+  function renderOptionSourceEditor(element: FormOptionElement): React.JSX.Element {
+    const source = element.props.options
+    const preview = sqlPreview?.elementId === element.id ? sqlPreview : null
+    const sourceColumnOptions = (current: string | null): DropdownSelectOption[] => [
+      { value: '', label: 'Choose source column…' },
+      ...(current && !representedColumns.some((column) => column.name === current)
+        ? [{ value: current, label: `${current} (not on form)` }]
+        : []),
+      ...representedColumns.map((column) => ({
+        value: column.name,
+        label: `${column.name} · ${columnTypeLabel(column)}`
+      }))
+    ]
+    return (
+      <>
+        <div className="db-fd-field">
+          <label className="db-field-label" htmlFor={`db-fd-${element.kind}-option-source`}>
+            Option source
+          </label>
+          <DropdownSelect
+            id={`db-fd-${element.kind}-option-source`}
+            value={source.kind}
+            options={[
+              { value: 'static', label: 'Static options' },
+              { value: 'yesNo', label: 'Yes / No preset' },
+              { value: 'sql', label: 'SQL query' }
+            ]}
+            onChange={(next) => {
+              const kind = next as FormOptionSourceKind
+              setSqlPreview((current) => (current?.elementId === element.id ? null : current))
+              updateOptionSource((current) => ({
+                ...current,
+                kind,
+                params: kind === 'sql' ? reconcileSqlParams(current.sql, current.params) : []
+              }))
+            }}
+            ariaLabel="Option source"
+          />
+        </div>
+        {source.kind === 'yesNo' && (
+          <p className="db-hint">
+            Supplies None when nullable, plus Yes and No. Requires a Yes/No column.
+          </p>
+        )}
+        {source.kind === 'static' && (
+          <div className="db-fd-field">
+            <div className="db-fd-option-head">
+              <span className="db-field-label">Options</span>
+              <button
+                type="button"
+                className="btn small"
+                onClick={() =>
+                  updateOptionSource((current) => ({
+                    ...current,
+                    options: [...current.options, { value: '', label: '' }]
+                  }))
+                }
+              >
+                Add option
+              </button>
+            </div>
+            {source.options.length === 0 && (
+              <div className="db-fd-option-empty">No options yet.</div>
+            )}
+            <div className="db-fd-options">
+              {source.options.map((option, index) => (
+                <div className="db-fd-option-row" key={index}>
+                  <input
+                    className="text-field"
+                    value={option.label}
+                    placeholder="Label"
+                    aria-label={`Option ${index + 1} label`}
+                    onChange={(event) =>
+                      updateOptionSource((current) => ({
+                        ...current,
+                        options: current.options.map((item, itemIndex) =>
+                          itemIndex === index ? { ...item, label: event.target.value } : item
+                        )
+                      }))
+                    }
+                  />
+                  <input
+                    className="text-field"
+                    value={option.value}
+                    placeholder="Value"
+                    aria-label={`Option ${index + 1} value`}
+                    onChange={(event) =>
+                      updateOptionSource((current) => ({
+                        ...current,
+                        options: current.options.map((item, itemIndex) =>
+                          itemIndex === index ? { ...item, value: event.target.value } : item
+                        )
+                      }))
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="icon-btn small danger"
+                    title="Remove option"
+                    onClick={() =>
+                      updateOptionSource((current) => ({
+                        ...current,
+                        options: current.options.filter((_, itemIndex) => itemIndex !== index)
+                      }))
+                    }
+                  >
+                    <MdiIcon path={mdiClose} size={13} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+        {source.kind === 'sql' && (
+          <div className="db-fd-sql">
+            <div className="db-fd-field">
+              <label className="db-field-label" htmlFor={`db-fd-${element.kind}-sql`}>
+                SQL query
+              </label>
+              <textarea
+                id={`db-fd-${element.kind}-sql`}
+                ref={sqlTextareaRef}
+                className="text-field db-fd-sql-input"
+                rows={4}
+                value={source.sql}
+                placeholder="select id, name from … where parent_id = :parent_id"
+                onChange={(event) => {
+                  const sql = event.target.value
+                  setSqlPreview((current) => (current?.elementId === element.id ? null : current))
+                  updateOptionSource((current) => ({
+                    ...current,
+                    sql,
+                    params: reconcileSqlParams(sql, current.params)
+                  }))
+                }}
+              />
+            </div>
+            <div className="db-fd-field">
+              <label
+                className="db-field-label"
+                htmlFor={`db-fd-${element.kind}-insert-placeholder`}
+              >
+                Insert placeholder
+              </label>
+              <DropdownSelect
+                id={`db-fd-${element.kind}-insert-placeholder`}
+                value=""
+                options={[
+                  { value: '', label: 'Choose column…' },
+                  ...representedColumns.map((column) => ({
+                    value: column.name,
+                    label: `${column.name} · ${columnTypeLabel(column)}`
+                  }))
+                ]}
+                placeholder="Choose column…"
+                disabled={representedColumns.length === 0}
+                onChange={(next) => {
+                  if (next) insertPlaceholder(element, next)
+                }}
+                ariaLabel="Insert placeholder"
+              />
+              {representedColumns.length === 0 && (
+                <span className="db-hint">Bind a control or label to a column first.</span>
+              )}
+            </div>
+            <div className="db-fd-field">
+              <span className="db-field-label">Placeholders</span>
+              {source.params.length === 0 && (
+                <span className="db-hint">
+                  No placeholders. Named placeholders like :province_id bind form column values.
+                </span>
+              )}
+              <div className="db-fd-params">
+                {source.params.map((param) => (
+                  <div className="db-fd-param" key={param.name}>
+                    <code className="db-fd-param-name">:{param.name}</code>
+                    <DropdownSelect
+                      id={`db-fd-param-${element.id}-${param.name}`}
+                      value={param.column ?? ''}
+                      options={sourceColumnOptions(param.column)}
+                      onChange={(next) => {
+                        setSqlPreview((current) =>
+                          current?.elementId === element.id ? null : current
+                        )
+                        updateOptionSource((current) => ({
+                          ...current,
+                          params: current.params.map((item) =>
+                            item.name === param.name ? { ...item, column: next || null } : item
+                          )
+                        }))
+                      }}
+                      placeholder="Source column"
+                      ariaLabel={`Source column for :${param.name}`}
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+            {source.params.length > 0 && (
+              <div className="db-fd-field">
+                <span className="db-field-label">Test values</span>
+                <div className="db-fd-params">
+                  {source.params.map((param) => {
+                    const key = `${element.id}:${param.name}`
+                    return (
+                      <div className="db-fd-param" key={param.name}>
+                        <code className="db-fd-param-name">:{param.name}</code>
+                        <input
+                          className="text-field"
+                          value={previewParamValues[key] ?? ''}
+                          placeholder="NULL"
+                          aria-label={`Test value for :${param.name}`}
+                          onChange={(event) =>
+                            setPreviewParamValues((current) => ({
+                              ...current,
+                              [key]: event.target.value
+                            }))
+                          }
+                        />
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+            <div className="db-fd-sql-actions">
+              <button
+                type="button"
+                className="btn small"
+                disabled={!source.sql.trim() || preview?.status === 'running'}
+                onClick={() => void runSqlPreview(element)}
+              >
+                {preview?.status === 'running' ? 'Testing…' : 'Test query'}
+              </button>
+            </div>
+            {preview && (
+              <div className={`db-fd-sql-result ${preview.status}`}>
+                <div className="db-fd-sql-result-msg">{preview.message}</div>
+                {preview.rows.length > 0 && (
+                  <div className="db-fd-sql-result-rows">
+                    {preview.rows.map((row, index) => (
+                      <div key={index}>{row}</div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </>
+    )
+  }
+
   function renderProperties(): React.JSX.Element {
+    const fixedHeight = selected ? formElementFixedHeight(selected.kind, selected.props) : null
+    const fixedWidth = selected ? formElementFixedWidth(selected.kind, selected.props) : null
     if (!selected) {
       return (
         <div className="db-fd-props">
@@ -1045,7 +1756,7 @@ export function FormDesigner({
                         ? applyLabelRotation(
                             current,
                             Number(next) as FormLabelRotation,
-                            layoutRef.current.page
+                            layout.page
                           )
                         : current
                     )
@@ -1125,122 +1836,136 @@ export function FormDesigner({
           </>
         )}
 
-        {element.kind === 'input' && (
+        {isEditableElement(element) && (
+          <>
+            {renderBindingColumnField(element)}
+            {renderBindingLabelField(element)}
+            {(element.kind === 'input' || element.kind === 'textarea') && (
+              <div className="db-fd-field">
+                <label className="db-field-label" htmlFor={`db-fd-${element.kind}-placeholder`}>
+                  Placeholder
+                </label>
+                <input
+                  id={`db-fd-${element.kind}-placeholder`}
+                  className="text-field"
+                  value={element.props.placeholder}
+                  onChange={(event) =>
+                    updateSelectedElement((current) =>
+                      current.kind === 'input' || current.kind === 'textarea'
+                        ? {
+                            ...current,
+                            props: { ...current.props, placeholder: event.target.value }
+                          }
+                        : current
+                    )
+                  }
+                />
+              </div>
+            )}
+            {element.kind === 'checkbox' && (
+              <div className="db-fd-field">
+                <label className="db-field-label" htmlFor="db-fd-checkbox-style">
+                  Style
+                </label>
+                <DropdownSelect
+                  id="db-fd-checkbox-style"
+                  value={element.props.style}
+                  options={[
+                    { value: 'checkbox', label: 'Checkbox' },
+                    { value: 'switch', label: 'Switch' }
+                  ]}
+                  onChange={(next) =>
+                    updateSelectedElement((current) =>
+                      current.kind === 'checkbox'
+                        ? {
+                            ...current,
+                            props: {
+                              ...current.props,
+                              style: next === 'switch' ? 'switch' : 'checkbox'
+                            }
+                          }
+                        : current
+                    )
+                  }
+                  ariaLabel="Checkbox style"
+                />
+              </div>
+            )}
+            {renderBindingLabelAndAlign(element)}
+            {isOptionElement(element) && renderOptionSourceEditor(element)}
+          </>
+        )}
+
+        {element.kind === 'separator' && (
+          <div className="db-fd-field">
+            <label className="db-field-label" htmlFor="db-fd-separator-orientation">
+              Orientation
+            </label>
+            <DropdownSelect
+              id="db-fd-separator-orientation"
+              value={element.props.orientation}
+              options={[
+                { value: 'horizontal', label: 'Horizontal' },
+                { value: 'vertical', label: 'Vertical' }
+              ]}
+              onChange={(next) =>
+                updateSelectedElement((current) =>
+                  current.kind === 'separator'
+                    ? applySeparatorOrientation(
+                        current,
+                        next === 'vertical' ? 'vertical' : 'horizontal',
+                        layout.page
+                      )
+                    : current
+                )
+              }
+              ariaLabel="Separator orientation"
+            />
+          </div>
+        )}
+
+        {element.kind === 'frame' && (
           <>
             <div className="db-fd-field">
-              <label className="db-field-label" htmlFor="db-fd-input-column">
-                Column
-              </label>
-              <DropdownSelect
-                id="db-fd-input-column"
-                value={element.props.column ?? ''}
-                options={[
-                  { value: '', label: 'Select a column…' },
-                  ...(element.props.column &&
-                  !columns.some((column) => column.name === element.props.column)
-                    ? [{ value: element.props.column, label: `${element.props.column} (missing)` }]
-                    : []),
-                  ...columns
-                    .filter(
-                      (column) =>
-                        inputSupportsColumn(column) || column.name === element.props.column
-                    )
-                    .map((column) => ({
-                      value: column.name,
-                      label: `${column.name} · ${columnTypeLabel(column)}${
-                        isRequiredColumn(column) ? ' *' : ''
-                      }`
-                    }))
-                ]}
-                onChange={(next) => changeInputColumn(element, next)}
-                ariaLabel="Input column"
-              />
-              {element.props.column && !selectedColumn && (
-                <span className="db-fd-field-error">Column no longer exists on this table.</span>
-              )}
-              {selectedColumn && !inputSupportsColumn(selectedColumn) && (
-                <span className="db-fd-field-error">
-                  Input does not support {columnTypeLabel(selectedColumn)} columns.
-                </span>
-              )}
-            </div>
-            <div className="db-fd-field">
-              <label className="db-field-label" htmlFor="db-fd-input-label">
-                Label text
+              <label className="db-field-label" htmlFor="db-fd-frame-label">
+                Frame label
               </label>
               <input
-                id="db-fd-input-label"
+                id="db-fd-frame-label"
                 className="text-field"
                 value={element.props.label}
-                placeholder={element.props.column ?? 'Column name'}
+                placeholder="Optional label"
                 onChange={(event) =>
                   updateSelectedElement((current) =>
-                    current.kind === 'input'
+                    current.kind === 'frame'
                       ? { ...current, props: { ...current.props, label: event.target.value } }
                       : current
                   )
                 }
               />
             </div>
-            <div className="db-fd-field">
-              <label className="db-field-label" htmlFor="db-fd-input-placeholder">
-                Placeholder
-              </label>
-              <input
-                id="db-fd-input-placeholder"
-                className="text-field"
-                value={element.props.placeholder}
-                onChange={(event) =>
-                  updateSelectedElement((current) =>
-                    current.kind === 'input'
-                      ? { ...current, props: { ...current.props, placeholder: event.target.value } }
-                      : current
-                  )
-                }
-              />
-            </div>
-            <div className="db-fd-field-row">
-              <div className="db-fd-field">
-                <label className="db-field-label" htmlFor="db-fd-input-label-pos">
-                  Label position
-                </label>
-                <DropdownSelect
-                  id="db-fd-input-label-pos"
-                  value={element.props.labelPosition}
-                  options={[
-                    { value: 'top', label: 'Top' },
-                    { value: 'left', label: 'Left' }
-                  ]}
-                  onChange={(next) =>
-                    updateSelectedElement((current) =>
-                      current.kind === 'input'
-                        ? {
-                            ...current,
-                            props: {
-                              ...current.props,
-                              labelPosition: next as FormLabelPosition
-                            }
-                          }
-                        : current
-                    )
-                  }
-                  ariaLabel="Label position"
-                />
-              </div>
-              <div className="db-fd-field">
-                <span className="db-field-label">Alignment</span>
-                <AlignSegment
-                  value={element.props.align}
-                  onChange={(align) =>
-                    updateSelectedElement((current) =>
-                      current.kind === 'input'
-                        ? { ...current, props: { ...current.props, align } }
-                        : current
-                    )
-                  }
-                />
-              </div>
-            </div>
+            <FormPalettePicker
+              label="Fill"
+              value={element.props.fill}
+              onChange={(fill) =>
+                updateSelectedElement((current) =>
+                  current.kind === 'frame'
+                    ? { ...current, props: { ...current.props, fill } }
+                    : current
+                )
+              }
+            />
+            <FormPalettePicker
+              label="Border"
+              value={element.props.border}
+              onChange={(border) =>
+                updateSelectedElement((current) =>
+                  current.kind === 'frame'
+                    ? { ...current, props: { ...current.props, border } }
+                    : current
+                )
+              }
+            />
           </>
         )}
 
@@ -1287,7 +2012,8 @@ export function FormDesigner({
           </span>
           <span>
             W {element.w} · H {element.h} cells
-            {formElementFixedHeight(element.kind) !== null ? ' · height fixed' : ''}
+            {fixedHeight !== null ? ' · height fixed' : ''}
+            {fixedWidth !== null ? ' · width fixed' : ''}
           </span>
         </div>
         {selectedIssues.length > 0 && (
@@ -1559,6 +2285,8 @@ export function FormDesigner({
               {layout.elements.map((element) => {
                 const isSelected = element.id === selectedId
                 const hasError = validation.errors.some((issue) => issue.elementId === element.id)
+                const fixedHeight = formElementFixedHeight(element.kind, element.props)
+                const fixedWidth = formElementFixedWidth(element.kind, element.props)
                 return (
                   <div
                     key={element.id}
@@ -1578,10 +2306,14 @@ export function FormDesigner({
                     {isSelected && (
                       <span
                         className={`db-fd-resize-handle${
-                          formElementFixedHeight(element.kind) !== null ? ' is-width-only' : ''
-                        }`}
+                          fixedHeight !== null ? ' is-width-only' : ''
+                        }${fixedWidth !== null ? ' is-height-only' : ''}`}
                         title={
-                          formElementFixedHeight(element.kind) !== null ? 'Resize width' : 'Resize'
+                          fixedHeight !== null
+                            ? 'Resize width'
+                            : fixedWidth !== null
+                              ? 'Resize height'
+                              : 'Resize'
                         }
                         onPointerDown={(event) => beginInteraction(event, element, 'resize')}
                       />

@@ -517,6 +517,11 @@ export function isSelectSql(sql: string): boolean {
   return ['SELECT', 'VALUES'].includes(firstSqlKeyword(sql))
 }
 
+export function isFormOptionQuerySql(sql: string): boolean {
+  const keyword = firstSqlKeyword(sql)
+  return keyword === 'SELECT' || keyword === 'WITH'
+}
+
 export function buildCreateViewSql(name: string, select: string): string {
   const viewName = validateDatabaseIdentifier(name, 'View name')
   const selectSql = normalizeSqlStatement(select)
@@ -553,8 +558,9 @@ export function validateProjectKey(project: string): string {
 export function sqlTypeFor(type: DatabaseColumnType): string {
   switch (type) {
     case 'text':
-    case 'longtext':
       return 'TEXT'
+    case 'longtext':
+      return 'LONGTEXT'
     case 'integer':
       return 'INTEGER'
     case 'real':
@@ -581,6 +587,7 @@ export function logicalTypeFromDeclared(declared: string): DatabaseColumnType {
   }
   if (upper.includes('DATE')) return 'date'
   if (upper.includes('INT')) return 'integer'
+  if (upper.includes('LONGTEXT') || upper.includes('LONG TEXT')) return 'longtext'
   if (upper.includes('CHAR') || upper.includes('CLOB') || upper.includes('TEXT')) return 'text'
   if (upper.includes('REAL') || upper.includes('FLOA') || upper.includes('DOUB')) return 'real'
   if (upper.includes('BLOB')) return 'blob'

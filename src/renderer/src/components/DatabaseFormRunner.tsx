@@ -1,18 +1,40 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { mdiFormSelect, mdiPencilOutline, mdiPlayOutline, mdiTrashCanOutline } from '@mdi/js'
 import type { FormLayout } from '@shared/databaseForms'
-import { validateDatabaseForm, type DatabaseForm } from '@shared/databaseForms'
+import {
+  formOptionQueryTargets,
+  validateDatabaseForm,
+  type DatabaseForm,
+  type FormValidationIssue
+} from '@shared/databaseForms'
 import { useDatabaseStore } from '../store/useDatabaseStore'
 import { ConfirmModal } from './Modal'
 import { MdiIcon } from './MdiIcon'
 import { FormDesigner } from './DatabaseFormDesigner'
 import { FormUse } from './DatabaseFormUse'
+import { friendlyError } from '../errors'
 
 type FormMode = 'design' | 'use'
+
+function initialFormPlan(
+  form: DatabaseForm,
+  table: Parameters<typeof validateDatabaseForm>[1]
+): { mode: FormMode; pendingCheck: boolean; hasErrors: boolean } {
+  const base = validateDatabaseForm({ object: form.object, layout: form.layout }, table)
+  const eligible = form.layout.elements.length > 0 && base.errors.length === 0
+  const pendingCheck = eligible && formOptionQueryTargets(form.layout).length > 0
+  return {
+    mode: eligible && !pendingCheck ? 'use' : 'design',
+    pendingCheck,
+    hasErrors: base.errors.length > 0
+  }
+}
 
 export function FormRunner({ form }: { form: DatabaseForm }): React.JSX.Element {
   const schema = useDatabaseStore((s) => s.schema)
   const deleteForm = useDatabaseStore((s) => s.deleteForm)
+  const project = useDatabaseStore((s) => s.project)
+  const activeDbId = useDatabaseStore((s) => s.activeDbId)
   const table = schema?.tables.find((item) => item.name === form.object) ?? null
 
   const [draft, setDraft] = useState<{ name: string; layout: FormLayout }>(() => ({
@@ -20,38 +42,197 @@ export function FormRunner({ form }: { form: DatabaseForm }): React.JSX.Element 
     layout: form.layout
   }))
   const [useDirty, setUseDirty] = useState(false)
-  const [status, setStatus] = useState('')
+  const [useStatus, setUseStatus] = useState('')
   const [pendingDesign, setPendingDesign] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
 
-  const validation = useMemo(
+  const baseValidation = useMemo(
     () => validateDatabaseForm({ object: form.object, layout: draft.layout }, table),
     [form.object, draft.layout, table]
   )
 
-  const [mode, setMode] = useState<FormMode>(() =>
-    form.layout.elements.length > 0 && validation.errors.length === 0 ? 'use' : 'design'
+  const [initialPlan] = useState(() => initialFormPlan(form, table))
+  const [mode, setMode] = useState<FormMode>(() => initialPlan.mode)
+  const [openingCheck, setOpeningCheck] = useState(() => initialPlan.pendingCheck)
+  const [showIssues, setShowIssues] = useState(
+    () => initialPlan.pendingCheck || initialPlan.hasErrors
   )
-  const [showIssues, setShowIssues] = useState(() => validation.errors.length > 0)
+  const [pendingUse, setPendingUse] = useState(false)
+  const [sqlCheck, setSqlCheck] = useState<{
+    signature: string
+    checking: boolean
+    issues: FormValidationIssue[]
+  }>(() => ({ signature: '[]', checking: false, issues: [] }))
+
+  const allSqlTargets = useMemo(() => formOptionQueryTargets(draft.layout), [draft.layout])
+  const staticErrorKey = useMemo(() => {
+    const ids = new Set<string>()
+    for (const issue of baseValidation.errors) {
+      if (issue.elementId) ids.add(issue.elementId)
+    }
+    return [...ids].sort().join('|')
+  }, [baseValidation.errors])
+  const preflightTargets = useMemo(() => {
+    if (!table || table.kind !== 'table') return []
+    const blocked = new Set(staticErrorKey ? staticErrorKey.split('|') : [])
+    return allSqlTargets.filter((target) => target.sql.trim() && !blocked.has(target.elementId))
+  }, [allSqlTargets, staticErrorKey, table])
+  const preflightSignature = useMemo(
+    () =>
+      JSON.stringify(
+        preflightTargets.map((target) => [
+          target.elementId,
+          target.column,
+          target.sql,
+          target.params.map((param) => [param.name, param.column])
+        ])
+      ),
+    [preflightTargets]
+  )
+  const baseErrorCount = baseValidation.errors.length
+  const openingCheckRef = useRef(initialPlan.pendingCheck)
+  const pendingUseRef = useRef(false)
+  const sqlSeq = useRef(0)
+
+  useEffect(() => {
+    const signature = preflightSignature
+    if (signature === '[]') {
+      const seq = ++sqlSeq.current
+      const timer = window.setTimeout(() => {
+        if (seq !== sqlSeq.current) return
+        if (openingCheckRef.current) {
+          openingCheckRef.current = false
+          setOpeningCheck(false)
+          setShowIssues(true)
+          setMode('design')
+        }
+        setSqlCheck((previous) =>
+          previous.signature === '[]' && !previous.checking && previous.issues.length === 0
+            ? previous
+            : { signature: '[]', checking: false, issues: [] }
+        )
+      }, 0)
+      return () => window.clearTimeout(timer)
+    }
+    const targets = preflightTargets
+    const seq = ++sqlSeq.current
+    let cancelled = false
+    const settle = (issues: FormValidationIssue[]): void => {
+      if (cancelled || seq !== sqlSeq.current) return
+      setSqlCheck({ signature, checking: false, issues })
+      const canUse = baseErrorCount === 0 && issues.length === 0
+      if (openingCheckRef.current) {
+        openingCheckRef.current = false
+        setOpeningCheck(false)
+        setShowIssues(!canUse)
+        setMode(canUse ? 'use' : 'design')
+        return
+      }
+      if (pendingUseRef.current) {
+        pendingUseRef.current = false
+        setPendingUse(false)
+        setShowIssues(!canUse)
+        setMode(canUse ? 'use' : 'design')
+      }
+    }
+    const run = async (): Promise<void> => {
+      setSqlCheck((previous) => ({
+        signature,
+        checking: true,
+        issues: previous.signature === signature ? previous.issues : []
+      }))
+      if (!project || !activeDbId) {
+        settle(
+          targets.map((target) => ({
+            severity: 'error',
+            elementId: target.elementId,
+            column: target.column,
+            message: 'SQL options could not be checked because the database is not open.'
+          }))
+        )
+        return
+      }
+      const issues: FormValidationIssue[] = []
+      for (const target of targets) {
+        if (cancelled || seq !== sqlSeq.current) return
+        try {
+          await window.ptnotes.database.runFormOptionQuery(project, activeDbId, {
+            sql: target.sql,
+            params: {},
+            prepareOnly: true
+          })
+        } catch (error) {
+          if (cancelled || seq !== sqlSeq.current) return
+          issues.push({
+            severity: 'error',
+            elementId: target.elementId,
+            column: target.column,
+            message: `SQL options could not be prepared: ${friendlyError(error)}`
+          })
+        }
+      }
+      settle(issues)
+    }
+    const delay = openingCheckRef.current || pendingUseRef.current ? 0 : 250
+    const timer = window.setTimeout(() => {
+      void run()
+    }, delay)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [preflightSignature, preflightTargets, project, activeDbId, baseErrorCount])
+
+  const sqlChecking =
+    preflightSignature !== '[]' && (sqlCheck.signature !== preflightSignature || sqlCheck.checking)
+  const sqlIssues = useMemo(
+    () => (sqlCheck.signature === preflightSignature ? sqlCheck.issues : []),
+    [sqlCheck.signature, sqlCheck.issues, preflightSignature]
+  )
+
+  const validation = useMemo(() => {
+    const issues = [...baseValidation.issues, ...sqlIssues]
+    return {
+      issues,
+      errors: issues.filter((issue) => issue.severity === 'error'),
+      warnings: issues.filter((issue) => issue.severity === 'warning')
+    }
+  }, [baseValidation, sqlIssues])
 
   const onDraftChange = useCallback((name: string, layout: FormLayout): void => {
+    pendingUseRef.current = false
+    setPendingUse(false)
     setDraft({ name, layout })
   }, [])
 
   const showingDesign = mode === 'design' || validation.errors.length > 0
+  const checkingForm = openingCheck || pendingUse
 
   function requestMode(next: FormMode): void {
+    if (openingCheck) return
     if (next === 'use') {
-      if (mode === 'use' && validation.errors.length === 0) return
+      if (mode === 'use' && validation.errors.length === 0 && !sqlChecking) return
       if (validation.errors.length > 0) {
+        pendingUseRef.current = false
+        setPendingUse(false)
         setShowIssues(true)
         setMode('design')
         return
       }
+      if (sqlChecking) {
+        pendingUseRef.current = true
+        setPendingUse(true)
+        setMode('design')
+        return
+      }
+      pendingUseRef.current = false
+      setPendingUse(false)
       setShowIssues(false)
       setMode('use')
       return
     }
+    pendingUseRef.current = false
+    setPendingUse(false)
     if (mode === 'design') return
     if (showingDesign) {
       setMode('design')
@@ -87,7 +268,11 @@ export function FormRunner({ form }: { form: DatabaseForm }): React.JSX.Element 
           <span className="db-badge form">Form</span>
           <span className="db-header-meta">
             {meta}
-            {!showingDesign && status ? ` · ${status}` : ''}
+            {checkingForm
+              ? ' · Checking form…'
+              : !showingDesign && useStatus
+                ? ` · ${useStatus}`
+                : ''}
             {!showingDesign && useDirty ? ' · Unsaved changes' : ''}
           </span>
         </div>
@@ -97,6 +282,7 @@ export function FormRunner({ form }: { form: DatabaseForm }): React.JSX.Element 
               type="button"
               className={`view-btn${showingDesign ? ' active' : ''}`}
               title="Design form"
+              disabled={openingCheck}
               onClick={() => requestMode('design')}
             >
               <MdiIcon path={mdiPencilOutline} size={15} />
@@ -110,6 +296,7 @@ export function FormRunner({ form }: { form: DatabaseForm }): React.JSX.Element 
                   ? 'Fix validation issues before using this form'
                   : 'Use form'
               }
+              disabled={openingCheck}
               onClick={() => requestMode('use')}
             >
               <MdiIcon path={mdiPlayOutline} size={15} />
@@ -131,7 +318,12 @@ export function FormRunner({ form }: { form: DatabaseForm }): React.JSX.Element 
         </div>
       </div>
 
-      {showingDesign ? (
+      {openingCheck ? (
+        <div className="db-form-checking">
+          <span className="db-form-checking-spinner" />
+          <span>Checking form…</span>
+        </div>
+      ) : showingDesign ? (
         <FormDesigner
           form={form}
           initialName={draft.name}
@@ -147,7 +339,7 @@ export function FormRunner({ form }: { form: DatabaseForm }): React.JSX.Element 
           layout={draft.layout}
           table={table!}
           onDirtyChange={setUseDirty}
-          onStatusChange={setStatus}
+          onStatusChange={setUseStatus}
         />
       )}
 

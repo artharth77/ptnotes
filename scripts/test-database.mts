@@ -25,28 +25,57 @@ import {
   parseDatabaseBackupFilename,
   quoteIdent,
   rowKeyUsesRowid,
+  sqlTypeFor,
   validateDatabaseBackupFilename,
   validateDatabaseId,
-  validateDatabaseIdentifier
+  validateDatabaseIdentifier,
+  type DatabaseColumn,
+  type DatabaseObject
 } from '../src/shared/database'
 import {
   FORM_DEFAULT_PAGE_HEIGHT,
   FORM_DEFAULT_PAGE_WIDTH,
+  FORM_ELEMENT_MIN_SIZE,
+  FORM_FIELD_ROW_FIXED_HEIGHT,
   FORM_INPUT_FIXED_HEIGHT,
   FORM_LAYOUT_VERSION,
+  FORM_PALETTE_COLORS,
+  applyFieldLabelPosition,
   applyLabelRotation,
+  applySeparatorOrientation,
+  buildFormDependencyGraph,
+  controlSupportsColumn,
   createEmptyFormLayout,
   createFormElement,
+  detectFormDependencyCycles,
+  formDownstreamTargets,
+  formElementFixedHeight,
+  formElementFixedWidth,
+  formElementMinSize,
+  formOptionKey,
+  formOptionQueryTargets,
+  formPaletteCssVar,
+  formSqlOptionsForColumn,
+  formSqlParamFromValue,
+  formStaticOptionsForColumn,
+  isFormPaletteColor,
   isRequiredColumn,
   normalizeFormLayout,
+  parseFormOptionValue,
+  parseSqlPlaceholders,
   parseStoredFormLayout,
+  reconcileSqlParams,
+  runtimeOptionsFromQueryResult,
   serializeFormLayout,
-  validateDatabaseForm
+  sqlPlaceholderNameForColumn,
+  validateDatabaseForm,
+  withUnknownFormOption,
+  type FormLayout
 } from '../src/shared/databaseForms'
 import { DatabaseStore } from '../src/main/database/store'
 import { databaseTools } from '../src/main/ai/databaseTools'
 import type { ToolContext } from '../src/main/ai/tools'
-import { installAuthorizer } from '../src/main/database/executor'
+import { installAuthorizer, installReadOnlyAuthorizer } from '../src/main/database/executor'
 
 // ---- identifiers ----
 
@@ -121,6 +150,9 @@ assert.equal(logicalTypeFromDeclared('DATE'), 'date')
 assert.equal(logicalTypeFromDeclared('TEXT'), 'text')
 assert.equal(logicalTypeFromDeclared('REAL'), 'real')
 assert.equal(logicalTypeFromDeclared('BLOB'), 'blob')
+assert.equal(logicalTypeFromDeclared('LONGTEXT'), 'longtext')
+assert.equal(logicalTypeFromDeclared('LONG TEXT'), 'longtext')
+assert.equal(sqlTypeFor('longtext'), 'LONGTEXT')
 
 // ---- create table SQL ----
 
@@ -550,6 +582,44 @@ const fixedHeightLayout = normalizeFormLayout({
   elements: [{ ...inputElement, h: 20 }]
 })
 assert.equal(fixedHeightLayout.elements[0].h, FORM_INPUT_FIXED_HEIGHT)
+const fixedLeftHeightLayout = normalizeFormLayout({
+  version: FORM_LAYOUT_VERSION,
+  page: { width: 100, height: 120 },
+  elements: [
+    {
+      ...inputElement,
+      h: 20,
+      props: { ...inputElement.props, labelPosition: 'left' }
+    },
+    {
+      ...createFormElement('dropdown', 4, 8, 'dropdown-norm'),
+      h: 20,
+      props: {
+        ...createFormElement('dropdown', 4, 8, 'dropdown-norm-props').props,
+        labelPosition: 'right'
+      }
+    },
+    {
+      ...createFormElement('separator', 4, 20, 'separator-norm'),
+      w: 20,
+      h: 8,
+      props: { orientation: 'horizontal' }
+    },
+    {
+      id: 'sep-vertical-norm',
+      kind: 'separator',
+      x: 20,
+      y: 20,
+      w: 8,
+      h: 20,
+      props: { orientation: 'vertical' }
+    }
+  ]
+})
+assert.equal(fixedLeftHeightLayout.elements[0].h, FORM_FIELD_ROW_FIXED_HEIGHT)
+assert.equal(fixedLeftHeightLayout.elements[1].h, FORM_FIELD_ROW_FIXED_HEIGHT)
+assert.equal(fixedLeftHeightLayout.elements[2].h, 1)
+assert.equal(fixedLeftHeightLayout.elements[3].w, 1)
 
 const rotationPage = { width: 100, height: 120 }
 const rotatableLabel = { ...labelElement, x: 20, y: 30, w: 24, h: 8 }
@@ -725,6 +795,833 @@ assert.ok(
   fixedHeightValidation.errors.some((issue) => /must keep a fixed height/.test(issue.message))
 )
 
+const fixedWidthValidation = validateDatabaseForm(
+  {
+    object: 'people',
+    layout: {
+      ...boundEmailLayout,
+      elements: [
+        ...boundEmailLayout.elements,
+        {
+          ...createFormElement('separator', 4, 20, 'separator-invalid'),
+          w: 3,
+          props: { orientation: 'vertical' }
+        }
+      ]
+    }
+  },
+  validationTable
+)
+assert.ok(
+  fixedWidthValidation.errors.some((issue) => /must keep a fixed width/.test(issue.message))
+)
+
+// ---- extended form controls, options, dependencies, validation ----
+
+function formColumn(
+  name: string,
+  logicalType: DatabaseColumn['logicalType'],
+  overrides: Partial<DatabaseColumn> = {}
+): DatabaseColumn {
+  return {
+    name,
+    type: sqlTypeFor(logicalType),
+    logicalType,
+    notNull: false,
+    defaultValue: null,
+    primaryKey: false,
+    primaryKeyOrder: 0,
+    autoIncrement: false,
+    unique: false,
+    ...overrides
+  }
+}
+
+function formTableWith(columns: DatabaseColumn[]): DatabaseObject {
+  return { ...formLayoutObject, columns }
+}
+
+const textareaElement = createFormElement('textarea', 1, 2, 'textarea-1')
+const checkboxElement = createFormElement('checkbox', 1, 10, 'checkbox-1')
+const dropdownElement = createFormElement('dropdown', 1, 20, 'dropdown-1')
+const segmentElement = createFormElement('segment', 1, 30, 'segment-1')
+const calendarElement = createFormElement('calendar', 1, 40, 'calendar-1')
+const separatorElement = createFormElement('separator', 1, 50, 'separator-1')
+const frameElement = createFormElement('frame', 1, 60, 'frame-1')
+
+assert.equal(textareaElement.kind, 'textarea')
+assert.equal(textareaElement.props.placeholder, '')
+assert.equal(checkboxElement.kind, 'checkbox')
+assert.equal(checkboxElement.props.style, 'checkbox')
+assert.equal(checkboxElement.props.labelPosition, 'left')
+assert.equal(dropdownElement.kind, 'dropdown')
+assert.equal(dropdownElement.props.options.kind, 'static')
+assert.equal(segmentElement.kind, 'segment')
+assert.equal(calendarElement.kind, 'calendar')
+assert.equal(separatorElement.kind, 'separator')
+assert.equal(separatorElement.props.orientation, 'horizontal')
+assert.equal(frameElement.kind, 'frame')
+assert.equal(frameElement.props.fill, 'slate-light')
+assert.equal(frameElement.props.border, 'slate-dark')
+assert.equal(createFormElement('button', 0, 0, 'button-2').props.action, 'next')
+
+assert.equal(formElementFixedHeight('input'), FORM_INPUT_FIXED_HEIGHT)
+assert.equal(
+  formElementFixedHeight('input', { labelPosition: 'left' }),
+  FORM_FIELD_ROW_FIXED_HEIGHT
+)
+assert.equal(
+  formElementFixedHeight('input', { labelPosition: 'right' }),
+  FORM_FIELD_ROW_FIXED_HEIGHT
+)
+assert.equal(formElementFixedHeight('textarea'), null)
+assert.equal(formElementFixedHeight('checkbox'), null)
+assert.equal(formElementFixedHeight('dropdown'), FORM_INPUT_FIXED_HEIGHT)
+assert.equal(formElementFixedHeight('segment'), FORM_INPUT_FIXED_HEIGHT)
+assert.equal(formElementFixedHeight('calendar'), FORM_INPUT_FIXED_HEIGHT)
+assert.equal(
+  formElementFixedHeight('dropdown', { labelPosition: 'left' }),
+  FORM_FIELD_ROW_FIXED_HEIGHT
+)
+assert.equal(
+  formElementFixedHeight('segment', { labelPosition: 'left' }),
+  FORM_FIELD_ROW_FIXED_HEIGHT
+)
+assert.equal(
+  formElementFixedHeight('calendar', { labelPosition: 'left' }),
+  FORM_FIELD_ROW_FIXED_HEIGHT
+)
+assert.equal(formElementFixedHeight('separator', { orientation: 'horizontal' }), 1)
+assert.equal(formElementFixedHeight('separator', { orientation: 'vertical' }), null)
+assert.equal(formElementFixedWidth('separator', { orientation: 'horizontal' }), null)
+assert.equal(formElementFixedWidth('separator', { orientation: 'vertical' }), 1)
+assert.deepEqual(formElementMinSize(separatorElement), { w: 4, h: 1 })
+assert.deepEqual(formElementMinSize({ ...separatorElement, props: { orientation: 'vertical' } }), {
+  w: 1,
+  h: 4
+})
+assert.deepEqual(formElementMinSize(dropdownElement), FORM_ELEMENT_MIN_SIZE.dropdown)
+
+const labelMovedInput = applyFieldLabelPosition(
+  { ...inputElement, x: 4, y: 118 },
+  'left',
+  rotationPage
+)
+assert.equal(labelMovedInput.h, FORM_FIELD_ROW_FIXED_HEIGHT)
+assert.equal(labelMovedInput.y, 115)
+assert.equal(labelMovedInput.props.labelPosition, 'left')
+const labelMovedBack = applyFieldLabelPosition(labelMovedInput, 'top', rotationPage)
+assert.equal(labelMovedBack.h, FORM_INPUT_FIXED_HEIGHT)
+assert.equal(labelMovedBack.y, 112)
+assert.equal(
+  applyFieldLabelPosition(labelMovedInput, 'right', rotationPage).h,
+  FORM_FIELD_ROW_FIXED_HEIGHT
+)
+assert.equal(
+  applyFieldLabelPosition(checkboxElement, 'bottom', rotationPage).props.labelPosition,
+  'bottom'
+)
+
+const wideSeparator = { ...separatorElement, x: 10, y: 20, w: 40, h: 8 }
+const verticalSeparator = applySeparatorOrientation(wideSeparator, 'vertical', rotationPage)
+assert.deepEqual(
+  {
+    x: verticalSeparator.x,
+    y: verticalSeparator.y,
+    w: verticalSeparator.w,
+    h: verticalSeparator.h
+  },
+  { x: 30, y: 4, w: 1, h: 40 }
+)
+assert.equal(verticalSeparator.props.orientation, 'vertical')
+const horizontalSeparator = applySeparatorOrientation(verticalSeparator, 'horizontal', rotationPage)
+assert.deepEqual(
+  {
+    x: horizontalSeparator.x,
+    y: horizontalSeparator.y,
+    w: horizontalSeparator.w,
+    h: horizontalSeparator.h
+  },
+  { x: 11, y: 24, w: 40, h: 1 }
+)
+assert.equal(horizontalSeparator.props.orientation, 'horizontal')
+
+assert.equal(FORM_PALETTE_COLORS.length, 17)
+assert.equal(isFormPaletteColor('none'), true)
+assert.equal(isFormPaletteColor('red-light'), true)
+assert.equal(isFormPaletteColor('red-medium'), false)
+assert.equal(formPaletteCssVar('none'), 'transparent')
+assert.equal(formPaletteCssVar('violet-dark'), 'var(--form-color-violet-dark)')
+
+const normalizedExtraLayout = normalizeFormLayout({
+  version: 1,
+  page: { width: 100, height: 120 },
+  elements: [
+    {
+      id: 'ta',
+      kind: 'textarea',
+      x: 1,
+      y: 2,
+      w: 20,
+      h: 10,
+      props: {
+        column: 'notes',
+        label: ' Notes ',
+        labelPosition: 'left',
+        align: 'right',
+        placeholder: 'Type here'
+      }
+    },
+    {
+      id: 'cb',
+      kind: 'checkbox',
+      x: 1,
+      y: 20,
+      w: 20,
+      h: 5,
+      props: { column: 'active', style: 'switch', labelPosition: 'bottom' }
+    },
+    {
+      id: 'dd',
+      kind: 'dropdown',
+      x: 1,
+      y: 30,
+      w: 35,
+      h: 8,
+      props: {
+        column: 'name',
+        options: {
+          kind: 'sql',
+          sql: 'select name from people where province_id = :province and id = :ident',
+          params: [
+            { name: 'province', column: 'name' },
+            { name: 'gone', column: 'name' }
+          ],
+          options: 'not-an-array'
+        }
+      }
+    },
+    {
+      id: 'sg',
+      kind: 'segment',
+      x: 1,
+      y: 40,
+      w: 35,
+      h: 8,
+      props: {
+        column: 'name',
+        options: {
+          kind: 'bogus',
+          options: [
+            { value: 'A', label: 'Alpha' },
+            { value: 2, label: 3 }
+          ]
+        }
+      }
+    },
+    {
+      id: 'cal',
+      kind: 'calendar',
+      x: 1,
+      y: 50,
+      w: 30,
+      h: 8,
+      props: { column: 'created', align: 'center' }
+    },
+    { id: 'sep', kind: 'separator', x: 1, y: 60, w: 1, h: 20, props: { orientation: 'vertical' } },
+    {
+      id: 'fr',
+      kind: 'frame',
+      x: 1,
+      y: 70,
+      w: 50,
+      h: 30,
+      props: { label: 'Group', fill: 'red-light', border: 'not-a-color' }
+    },
+    { id: 'btn', kind: 'button', x: 1, y: 100, w: 14, h: 5, props: { action: 'bogus', text: '' } }
+  ]
+})
+
+const normalizedTa = normalizedExtraLayout.elements[0]
+assert.equal(normalizedTa.kind === 'textarea' && normalizedTa.props.placeholder, 'Type here')
+assert.equal(normalizedTa.kind === 'textarea' && normalizedTa.props.labelPosition, 'left')
+assert.equal(normalizedTa.kind === 'textarea' && normalizedTa.props.align, 'right')
+assert.equal(normalizedTa.h, 10)
+const normalizedCb = normalizedExtraLayout.elements[1]
+assert.equal(normalizedCb.kind === 'checkbox' && normalizedCb.props.style, 'switch')
+assert.equal(normalizedCb.kind === 'checkbox' && normalizedCb.props.labelPosition, 'bottom')
+const normalizedDd = normalizedExtraLayout.elements[2]
+assert.equal(normalizedDd.kind === 'dropdown' && normalizedDd.props.options.kind, 'sql')
+assert.deepEqual(normalizedDd.kind === 'dropdown' && normalizedDd.props.options.params, [
+  { name: 'province', column: 'name' },
+  { name: 'ident', column: null }
+])
+assert.deepEqual(normalizedDd.kind === 'dropdown' && normalizedDd.props.options.options, [])
+const normalizedSg = normalizedExtraLayout.elements[3]
+assert.equal(normalizedSg.kind === 'segment' && normalizedSg.props.options.kind, 'static')
+assert.deepEqual(normalizedSg.kind === 'segment' && normalizedSg.props.options.options, [
+  { value: 'A', label: 'Alpha' },
+  { value: '2', label: '3' }
+])
+const normalizedCal = normalizedExtraLayout.elements[4]
+assert.equal(normalizedCal.kind === 'calendar' && normalizedCal.props.column, 'created')
+assert.equal(normalizedCal.kind === 'calendar' && normalizedCal.props.align, 'center')
+const normalizedSep = normalizedExtraLayout.elements[5]
+assert.equal(normalizedSep.kind === 'separator' && normalizedSep.props.orientation, 'vertical')
+const normalizedFr = normalizedExtraLayout.elements[6]
+assert.equal(normalizedFr.kind === 'frame' && normalizedFr.props.fill, 'red-light')
+assert.equal(normalizedFr.kind === 'frame' && normalizedFr.props.border, 'slate-dark')
+assert.equal(normalizedFr.kind === 'frame' && normalizedFr.props.label, 'Group')
+const normalizedBtn = normalizedExtraLayout.elements[7]
+assert.equal(normalizedBtn.kind === 'button' && normalizedBtn.props.action, 'next')
+assert.equal(normalizedBtn.kind === 'button' && normalizedBtn.props.text, 'Next')
+
+const textCol = formColumn('name', 'text')
+const requiredTextCol = formColumn('required_name', 'text', { notNull: true })
+const intCol = formColumn('age', 'integer')
+const realCol = formColumn('score', 'real')
+const boolCol = formColumn('active', 'boolean')
+const boolRequiredCol = formColumn('approved', 'boolean', { notNull: true })
+const longCol = formColumn('body', 'longtext')
+const blobCol = formColumn('avatar', 'blob')
+const dateCol = formColumn('due', 'date')
+const datetimeCol = formColumn('seen', 'datetime')
+const autoCol = formColumn('id', 'integer', {
+  primaryKey: true,
+  primaryKeyOrder: 1,
+  autoIncrement: true,
+  notNull: true
+})
+
+assert.deepEqual(parseFormOptionValue(textCol, ' hello '), { ok: true, value: ' hello ' })
+assert.deepEqual(parseFormOptionValue(longCol, 'long'), { ok: true, value: 'long' })
+assert.deepEqual(parseFormOptionValue(blobCol, 'x'), { ok: false })
+assert.deepEqual(parseFormOptionValue(intCol, ' 42 '), { ok: true, value: 42 })
+assert.deepEqual(parseFormOptionValue(intCol, '4.2'), { ok: false })
+assert.deepEqual(parseFormOptionValue(intCol, '999999999999999999999'), { ok: false })
+assert.deepEqual(parseFormOptionValue(realCol, '1.5'), { ok: true, value: 1.5 })
+assert.deepEqual(parseFormOptionValue(realCol, ''), { ok: false })
+assert.deepEqual(parseFormOptionValue(boolCol, 'yes'), { ok: true, value: 1 })
+assert.deepEqual(parseFormOptionValue(boolCol, 'no'), { ok: true, value: 0 })
+assert.deepEqual(parseFormOptionValue(boolCol, 'true'), { ok: true, value: 1 })
+assert.deepEqual(parseFormOptionValue(boolCol, 'false'), { ok: true, value: 0 })
+assert.deepEqual(parseFormOptionValue(boolCol, 'maybe'), { ok: false })
+
+assert.equal(formOptionKey(null), '')
+assert.equal(formOptionKey(0), '0')
+assert.equal(formOptionKey(1), '1')
+assert.equal(formSqlParamFromValue(null, '5'), '5')
+assert.equal(formSqlParamFromValue(textCol, ''), null)
+assert.equal(formSqlParamFromValue(textCol, 'abc'), 'abc')
+assert.equal(formSqlParamFromValue(intCol, ' 42 '), 42)
+assert.equal(formSqlParamFromValue(intCol, ''), null)
+assert.equal(formSqlParamFromValue(intCol, 'abc'), 'abc')
+assert.equal(formSqlParamFromValue(realCol, '2.5'), 2.5)
+assert.equal(formSqlParamFromValue(realCol, 'bad'), 'bad')
+assert.equal(formSqlParamFromValue(boolCol, '1'), 1)
+assert.equal(formSqlParamFromValue(boolCol, '0'), 0)
+
+const staticNullable = formStaticOptionsForColumn(textCol, {
+  kind: 'static',
+  options: [
+    { value: 'a', label: 'A' },
+    { value: 'a', label: 'Duplicate' },
+    { value: '', label: 'Empty' }
+  ],
+  sql: '',
+  params: []
+})
+assert.deepEqual(
+  staticNullable.map((option) => ({
+    key: option.key,
+    value: option.value,
+    label: option.label,
+    isNull: option.isNull
+  })),
+  [
+    { key: '', value: null, label: 'None', isNull: true },
+    { key: 'a', value: 'a', label: 'A', isNull: false }
+  ]
+)
+const staticRequired = formStaticOptionsForColumn(requiredTextCol, {
+  kind: 'static',
+  options: [{ value: 'a', label: 'A' }],
+  sql: '',
+  params: []
+})
+assert.deepEqual(
+  staticRequired.map((option) => option.key),
+  ['a']
+)
+const staticInteger = formStaticOptionsForColumn(intCol, {
+  kind: 'static',
+  options: [
+    { value: '7', label: 'Seven' },
+    { value: 'x', label: 'Bad' },
+    { value: '7', label: 'Again' }
+  ],
+  sql: '',
+  params: []
+})
+assert.deepEqual(
+  staticInteger.map((option) => option.key),
+  ['', '7']
+)
+const yesNoNullable = formStaticOptionsForColumn(boolCol, {
+  kind: 'yesNo',
+  options: [],
+  sql: '',
+  params: []
+})
+assert.deepEqual(
+  yesNoNullable.map((option) => [option.key, option.value, option.label, option.isNull]),
+  [
+    ['', null, 'None', true],
+    ['1', 1, 'Yes', false],
+    ['0', 0, 'No', false]
+  ]
+)
+const yesNoRequired = formStaticOptionsForColumn(boolRequiredCol, {
+  kind: 'yesNo',
+  options: [],
+  sql: '',
+  params: []
+})
+assert.deepEqual(
+  yesNoRequired.map((option) => option.key),
+  ['1', '0']
+)
+assert.deepEqual(
+  formStaticOptionsForColumn(textCol, { kind: 'yesNo', options: [], sql: '', params: [] }),
+  []
+)
+
+const sqlFilteredNullable = formSqlOptionsForColumn(textCol, [
+  { key: 'a', value: 'a', label: 'A', isNull: false },
+  { key: 'a', value: 'a', label: 'Duplicate', isNull: false },
+  { key: '', value: null, label: '', isNull: true }
+])
+assert.deepEqual(
+  sqlFilteredNullable.map((option) => [option.key, option.label, option.isNull]),
+  [
+    ['a', 'A', false],
+    ['', 'None', true]
+  ]
+)
+const sqlFilteredRequired = formSqlOptionsForColumn(requiredTextCol, [
+  { key: 'a', value: 'a', label: 'A', isNull: false },
+  { key: '', value: null, label: '', isNull: true }
+])
+assert.deepEqual(
+  sqlFilteredRequired.map((option) => option.key),
+  ['a']
+)
+
+const oneColRuntime = runtimeOptionsFromQueryResult({
+  columns: ['name'],
+  rows: [['Alpha'], [null], [2]],
+  truncated: false
+})
+assert.deepEqual(
+  oneColRuntime.map((option) => [option.key, option.value, option.label, option.isNull]),
+  [
+    ['Alpha', 'Alpha', 'Alpha', false],
+    ['', null, 'None', true],
+    ['2', 2, '2', false]
+  ]
+)
+const twoColRuntime = runtimeOptionsFromQueryResult({
+  columns: ['label', 'value'],
+  rows: [
+    ['Alpha', 1],
+    ['Beta', null],
+    [null, 0],
+    [{ binary: true }, 5]
+  ],
+  truncated: false
+})
+assert.deepEqual(
+  twoColRuntime.map((option) => [option.key, option.value, option.label, option.isNull]),
+  [
+    ['1', 1, 'Alpha', false],
+    ['', null, 'Beta', true],
+    ['0', 0, '', false],
+    ['5', 5, '[binary]', false]
+  ]
+)
+const knownOptions = [{ key: 'a', value: 'a', label: 'A', isNull: false }]
+assert.equal(withUnknownFormOption(knownOptions, 'a'), knownOptions)
+assert.equal(withUnknownFormOption(knownOptions, ''), knownOptions)
+const unknownOptions = withUnknownFormOption(knownOptions, 'z')
+assert.equal(unknownOptions.length, 2)
+assert.deepEqual(
+  { ...unknownOptions[1], unknown: undefined },
+  { key: 'z', value: 'z', label: 'z (not in list)', isNull: false, unknown: undefined }
+)
+assert.equal(unknownOptions[1].unknown, true)
+
+const parsedPlaceholders = parseSqlPlaceholders(
+  'SELECT \':literal\', "quoted", -- :comment\n :first, ::ignored, :first, :second_2 /* :block */ FROM t WHERE x = :first'
+)
+assert.deepEqual(parsedPlaceholders.names, ['first', 'second_2'])
+assert.equal(parsedPlaceholders.hasUnsupported, false)
+const unsupportedPlaceholders = parseSqlPlaceholders('SELECT :ok, ?, :1, @foo, $bar')
+assert.deepEqual(unsupportedPlaceholders.names, ['ok'])
+assert.equal(unsupportedPlaceholders.hasUnsupported, true)
+assert.deepEqual(
+  reconcileSqlParams('select * from t where a=:a and b=:b', [
+    { name: 'a', column: 'colA' },
+    { name: 'c', column: 'colC' }
+  ]),
+  [
+    { name: 'a', column: 'colA' },
+    { name: 'b', column: null }
+  ]
+)
+assert.equal(sqlPlaceholderNameForColumn('full name', []), 'full_name')
+assert.equal(sqlPlaceholderNameForColumn('1st', []), 'p_1st')
+assert.equal(sqlPlaceholderNameForColumn('   ', []), 'param')
+assert.equal(sqlPlaceholderNameForColumn('name', ['name', 'Name_2']), 'name_3')
+assert.equal(sqlPlaceholderNameForColumn('a-b', []), 'a_b')
+
+const depLayout = normalizeFormLayout({
+  version: 1,
+  page: { width: 100, height: 120 },
+  elements: [
+    {
+      ...inputElement,
+      id: 'province-input',
+      props: { ...inputElement.props, column: 'province', label: 'Province' }
+    },
+    {
+      ...dropdownElement,
+      id: 'district-select',
+      y: 20,
+      props: {
+        ...dropdownElement.props,
+        column: 'district',
+        label: 'District',
+        options: {
+          kind: 'sql',
+          sql: 'select id, name from district where province_id = :province_id',
+          params: [{ name: 'province_id', column: 'province' }]
+        }
+      }
+    },
+    {
+      ...dropdownElement,
+      id: 'city-select',
+      y: 30,
+      props: {
+        ...dropdownElement.props,
+        column: 'city',
+        label: 'City',
+        options: {
+          kind: 'sql',
+          sql: 'select id, name from city where district_id = :district_id',
+          params: [{ name: 'district_id', column: 'district' }]
+        }
+      }
+    }
+  ]
+})
+const depTargets = formOptionQueryTargets(depLayout)
+assert.equal(depTargets.length, 2)
+assert.deepEqual(
+  depTargets.map((target) => [target.elementId, target.column]),
+  [
+    ['district-select', 'district'],
+    ['city-select', 'city']
+  ]
+)
+const depGraph = buildFormDependencyGraph(depLayout)
+assert.deepEqual(depGraph.order, ['district', 'city'])
+assert.deepEqual(depGraph.direct, { province: ['district'], district: ['city'] })
+assert.deepEqual(depGraph.sourcesByTarget, { district: ['province'], city: ['district'] })
+assert.deepEqual(formDownstreamTargets(depGraph, 'province'), ['district', 'city'])
+assert.deepEqual(formDownstreamTargets(depGraph, 'district'), ['city'])
+assert.deepEqual(formDownstreamTargets(depGraph, 'city'), [])
+assert.deepEqual(detectFormDependencyCycles(depGraph), [])
+
+const cycleLayout = normalizeFormLayout({
+  version: 1,
+  page: { width: 100, height: 120 },
+  elements: [
+    {
+      ...dropdownElement,
+      id: 'cycle-a',
+      props: {
+        ...dropdownElement.props,
+        column: 'a',
+        options: {
+          kind: 'sql',
+          sql: 'select :b as value',
+          params: [{ name: 'b', column: 'b' }]
+        }
+      }
+    },
+    {
+      ...dropdownElement,
+      id: 'cycle-b',
+      y: 20,
+      props: {
+        ...dropdownElement.props,
+        column: 'b',
+        options: {
+          kind: 'sql',
+          sql: 'select :a as value',
+          params: [{ name: 'a', column: 'a' }]
+        }
+      }
+    }
+  ]
+})
+const cycleGraph = buildFormDependencyGraph(cycleLayout)
+assert.equal(detectFormDependencyCycles(cycleGraph).length, 1)
+const cycleValidation = validateDatabaseForm(
+  { object: 'people', layout: cycleLayout },
+  formTableWith([formColumn('a', 'text'), formColumn('b', 'text')])
+)
+assert.ok(cycleValidation.errors.some((issue) => /Dependency cycle/.test(issue.message)))
+
+assert.equal(controlSupportsColumn('input', textCol), true)
+assert.equal(controlSupportsColumn('input', intCol), true)
+assert.equal(controlSupportsColumn('input', realCol), true)
+assert.equal(controlSupportsColumn('input', boolCol), false)
+assert.equal(controlSupportsColumn('input', dateCol), false)
+assert.equal(controlSupportsColumn('input', blobCol), false)
+assert.equal(controlSupportsColumn('input', autoCol), false)
+assert.equal(controlSupportsColumn('textarea', longCol), true)
+assert.equal(controlSupportsColumn('textarea', textCol), false)
+assert.equal(controlSupportsColumn('checkbox', boolCol), true)
+assert.equal(controlSupportsColumn('checkbox', textCol), false)
+assert.equal(controlSupportsColumn('dropdown', longCol), true)
+assert.equal(controlSupportsColumn('dropdown', boolCol), true)
+assert.equal(controlSupportsColumn('dropdown', dateCol), false)
+assert.equal(controlSupportsColumn('segment', intCol), true)
+assert.equal(controlSupportsColumn('segment', blobCol), false)
+assert.equal(controlSupportsColumn('calendar', dateCol), true)
+assert.equal(controlSupportsColumn('calendar', datetimeCol), true)
+assert.equal(controlSupportsColumn('calendar', textCol), false)
+
+const labelOnlyCoverage = validateDatabaseForm(
+  {
+    object: 'people',
+    layout: {
+      ...createEmptyFormLayout(),
+      elements: [
+        {
+          ...labelElement,
+          id: 'required-label',
+          props: { ...labelElement.props, column: 'required_name', text: 'Required' }
+        },
+        { ...buttonElement, id: 'save-button', props: { action: 'save', text: 'Save' } }
+      ]
+    }
+  },
+  formTableWith([
+    formColumn('id', 'integer', {
+      primaryKey: true,
+      primaryKeyOrder: 1,
+      autoIncrement: true,
+      notNull: true
+    }),
+    requiredTextCol
+  ])
+)
+assert.equal(labelOnlyCoverage.errors.length, 1)
+assert.match(
+  labelOnlyCoverage.errors[0].message,
+  /Required column "required_name" needs an editable control/
+)
+
+const autoBindingValidation = validateDatabaseForm(
+  {
+    object: 'people',
+    layout: {
+      ...createEmptyFormLayout(),
+      elements: [{ ...inputElement, props: { ...inputElement.props, column: 'id' } }]
+    }
+  },
+  formTableWith([
+    formColumn('id', 'integer', {
+      primaryKey: true,
+      primaryKeyOrder: 1,
+      autoIncrement: true,
+      notNull: true
+    })
+  ])
+)
+assert.ok(autoBindingValidation.errors.some((issue) => /does not support/.test(issue.message)))
+
+const missingColumnValidation = validateDatabaseForm(
+  {
+    object: 'people',
+    layout: {
+      ...createEmptyFormLayout(),
+      elements: [
+        { ...inputElement, id: 'missing-input', props: { ...inputElement.props, column: 'ghost' } },
+        {
+          ...labelElement,
+          id: 'missing-label',
+          y: 20,
+          props: { ...labelElement.props, column: 'ghost_label', text: 'Ghost' }
+        },
+        {
+          ...labelElement,
+          id: 'blob-label',
+          y: 30,
+          props: { ...labelElement.props, column: 'avatar', text: 'Avatar' }
+        }
+      ]
+    }
+  },
+  formTableWith([blobCol])
+)
+assert.ok(
+  missingColumnValidation.errors.some((issue) => /missing column "ghost"/.test(issue.message))
+)
+assert.ok(
+  missingColumnValidation.errors.some((issue) => /missing column "ghost_label"/.test(issue.message))
+)
+assert.ok(
+  missingColumnValidation.errors.some((issue) => /cannot display binary/.test(issue.message))
+)
+
+const unknownActionValidation = validateDatabaseForm(
+  {
+    object: 'people',
+    layout: {
+      ...createEmptyFormLayout(),
+      elements: [
+        {
+          ...buttonElement,
+          props: { ...buttonElement.props, action: 'bogus' as typeof buttonElement.props.action }
+        }
+      ]
+    }
+  },
+  formTableWith([])
+)
+assert.ok(unknownActionValidation.errors.some((issue) => /unknown action/.test(issue.message)))
+
+function singleOptionLayout(props: Record<string, unknown>, column = 'a'): FormLayout {
+  return normalizeFormLayout({
+    version: 1,
+    page: { width: 100, height: 120 },
+    elements: [
+      {
+        id: 'option-control',
+        kind: 'dropdown',
+        x: 0,
+        y: 0,
+        w: 35,
+        h: 8,
+        props: { column, label: 'Option', ...props }
+      }
+    ]
+  })
+}
+const optionColumns = [
+  formColumn('a', 'text'),
+  formColumn('b', 'integer'),
+  formColumn('unused', 'text')
+]
+const optionTable = formTableWith(optionColumns)
+const optionErrorsFor = (layout: FormLayout): string[] =>
+  validateDatabaseForm({ object: 'people', layout }, optionTable).errors.map(
+    (issue) => issue.message
+  )
+
+assert.ok(
+  optionErrorsFor(singleOptionLayout({ options: { kind: 'static', options: [] } })).some(
+    (message) => /at least one option/.test(message)
+  )
+)
+assert.ok(
+  optionErrorsFor(
+    singleOptionLayout({ options: { kind: 'static', options: [{ value: '', label: 'Empty' }] } })
+  ).some((message) => /needs a value/.test(message))
+)
+assert.ok(
+  optionErrorsFor(
+    singleOptionLayout(
+      {
+        options: {
+          kind: 'static',
+          options: [
+            { value: '1', label: 'One' },
+            { value: ' 1 ', label: 'Again' }
+          ]
+        }
+      },
+      'b'
+    )
+  ).some((message) => /must be unique/.test(message))
+)
+assert.ok(
+  optionErrorsFor(
+    singleOptionLayout(
+      { options: { kind: 'static', options: [{ value: 'x', label: 'Bad' }] } },
+      'b'
+    )
+  ).some((message) => /not valid for INTEGER/.test(message))
+)
+assert.ok(
+  optionErrorsFor(singleOptionLayout({ options: { kind: 'yesNo' } })).some((message) =>
+    /need a Yes\/No column/.test(message)
+  )
+)
+assert.ok(
+  optionErrorsFor(singleOptionLayout({ options: { kind: 'sql', sql: '' } })).some((message) =>
+    /need a query/.test(message)
+  )
+)
+assert.ok(
+  optionErrorsFor(
+    singleOptionLayout({ options: { kind: 'sql', sql: 'select 1; delete from lookup' } })
+  ).some((message) => /one SQL statement/.test(message))
+)
+assert.ok(
+  optionErrorsFor(singleOptionLayout({ options: { kind: 'sql', sql: 'delete from lookup' } })).some(
+    (message) => /single SELECT or WITH/.test(message)
+  )
+)
+assert.ok(
+  optionErrorsFor(
+    singleOptionLayout({ options: { kind: 'sql', sql: 'select * from lookup where a = ?' } })
+  ).some((message) => /named placeholders/.test(message))
+)
+assert.ok(
+  optionErrorsFor(
+    singleOptionLayout({
+      options: { kind: 'sql', sql: 'select * from lookup where a = :missing', params: [] }
+    })
+  ).some((message) => /needs a source column/.test(message))
+)
+assert.ok(
+  optionErrorsFor(
+    singleOptionLayout({
+      options: {
+        kind: 'sql',
+        sql: 'select * from lookup where a = :missing',
+        params: [{ name: 'missing', column: 'ghost' }]
+      }
+    })
+  ).some((message) => /missing column "ghost"/.test(message))
+)
+assert.ok(
+  optionErrorsFor(
+    singleOptionLayout({
+      options: {
+        kind: 'sql',
+        sql: 'select * from lookup where a = :source',
+        params: [{ name: 'source', column: 'unused' }]
+      }
+    })
+  ).some((message) => /must use a column that is on the form/.test(message))
+)
+
 // ---- authorizer ----
 
 {
@@ -737,6 +1634,26 @@ assert.ok(
   assert.throws(() => mem.exec('PRAGMA writable_schema = ON'))
   assert.throws(() => mem.exec('CREATE TABLE _ptnotes_forms (id TEXT)'))
   assert.throws(() => mem.exec("SELECT load_extension('nope')"))
+  mem.close()
+  await fs.rm('/tmp/ptnotes-should-not-exist.db', { force: true })
+}
+
+{
+  const mem = new DatabaseSync(':memory:')
+  mem.exec('CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)')
+  mem.exec("INSERT INTO t (v) VALUES ('ok')")
+  mem.exec('CREATE TABLE _ptnotes_internal (id INTEGER)')
+  mem.exec('INSERT INTO _ptnotes_internal (id) VALUES (1)')
+  installReadOnlyAuthorizer(mem)
+  assert.equal((mem.prepare('SELECT v FROM t').get() as { v: string }).v, 'ok')
+  assert.throws(() => mem.exec("INSERT INTO t (v) VALUES ('no')"))
+  assert.throws(() => mem.exec("UPDATE t SET v = 'no'"))
+  assert.throws(() => mem.exec('DELETE FROM t'))
+  assert.throws(() => mem.exec('CREATE TABLE other (id INTEGER)'))
+  assert.throws(() => mem.exec('PRAGMA writable_schema = ON'))
+  assert.throws(() => mem.exec("ATTACH DATABASE '/tmp/ptnotes-should-not-exist.db' AS x"))
+  assert.throws(() => mem.prepare('SELECT * FROM _ptnotes_internal').all())
+  assert.throws(() => mem.prepare("SELECT load_extension('nope')").all())
   mem.close()
   await fs.rm('/tmp/ptnotes-should-not-exist.db', { force: true })
 }
@@ -1947,6 +2864,150 @@ try {
   assert.match(String(res.error), /not found/i)
 } finally {
   await fs.rm(toolRoot, { recursive: true, force: true })
+}
+
+// ---- form option query path ----
+
+{
+  const optionRoot = await fs.mkdtemp(join(tmpdir(), 'ptnotes-form-option-test-'))
+  try {
+    const store = new DatabaseStore(() => optionRoot)
+    const project = 'Option Project'
+    await fs.mkdir(join(optionRoot, project), { recursive: true })
+    const db = await store.createDatabase(project, 'Options DB')
+    const schema = await store.createTable(project, db.id, {
+      name: 'lookup',
+      columns: [
+        { name: 'id', type: 'integer', primaryKey: true, autoIncrement: true },
+        { name: 'province_id', type: 'integer' },
+        { name: 'name', type: 'text' },
+        { name: 'active', type: 'boolean' },
+        { name: 'body', type: 'longtext' }
+      ]
+    })
+    const lookup = findDatabaseObject(schema, 'lookup')
+    assert.ok(lookup)
+    assert.equal(lookup.columns[4].type, 'LONGTEXT')
+    assert.equal(lookup.columns[4].logicalType, 'longtext')
+
+    await store.insertRow(project, db.id, {
+      object: 'lookup',
+      values: { province_id: 1, name: 'Alpha', active: true, body: 'A long entry' }
+    })
+    await store.insertRow(project, db.id, {
+      object: 'lookup',
+      values: { province_id: 1, name: 'Beta', active: false, body: 'Another' }
+    })
+    await store.insertRow(project, db.id, {
+      object: 'lookup',
+      values: { province_id: 2, name: 'Gamma', active: true, body: 'Third' }
+    })
+    await store.insertRow(project, db.id, {
+      object: 'lookup',
+      values: { province_id: null, name: 'Delta', active: false, body: 'Null province' }
+    })
+
+    const oneCol = await store.runFormOptionQuery(project, db.id, {
+      sql: 'SELECT name FROM lookup ORDER BY id',
+      limit: 2
+    })
+    assert.deepEqual(oneCol.columns, ['name'])
+    assert.deepEqual(oneCol.rows, [['Alpha'], ['Beta']])
+    assert.equal(oneCol.truncated, true)
+
+    const bound = await store.runFormOptionQuery(project, db.id, {
+      sql: 'SELECT name, id FROM lookup WHERE province_id = :province_id ORDER BY id',
+      params: { province_id: 2 }
+    })
+    assert.deepEqual(bound.columns, ['name', 'id'])
+    assert.deepEqual(bound.rows, [['Gamma', 3]])
+    assert.equal(bound.truncated, false)
+
+    const nullParam = await store.runFormOptionQuery(project, db.id, {
+      sql: 'SELECT name, id FROM lookup WHERE (:province_id IS NULL OR province_id = :province_id) ORDER BY id',
+      params: { province_id: null }
+    })
+    assert.equal(nullParam.rows.length, 4)
+    const omittedParam = await store.runFormOptionQuery(project, db.id, {
+      sql: 'SELECT name, id FROM lookup WHERE (:province_id IS NULL OR province_id = :province_id) ORDER BY id'
+    })
+    assert.equal(omittedParam.rows.length, 4)
+
+    const typed = await store.runFormOptionQuery(project, db.id, {
+      sql: 'SELECT body, active FROM lookup WHERE id = :id',
+      params: { id: 4 }
+    })
+    assert.deepEqual(typed.rows, [['Null province', 0]])
+    const typedNull = await store.runFormOptionQuery(project, db.id, {
+      sql: 'SELECT name, province_id FROM lookup WHERE id = :id',
+      params: { id: 4 }
+    })
+    assert.deepEqual(typedNull.rows, [['Delta', null]])
+
+    const prepared = await store.runFormOptionQuery(project, db.id, {
+      sql: 'SELECT name, id FROM lookup WHERE province_id = :province_id',
+      prepareOnly: true
+    })
+    assert.deepEqual(prepared.columns, ['name', 'id'])
+    assert.deepEqual(prepared.rows, [])
+    assert.equal(prepared.truncated, false)
+
+    await assert.rejects(
+      () => store.runFormOptionQuery(project, db.id, { sql: 'SELECT * FROM missing_table' }),
+      /no such table/i
+    )
+    await assert.rejects(
+      () =>
+        store.runFormOptionQuery(project, db.id, {
+          sql: 'SELECT name FROM lookup; DELETE FROM lookup'
+        }),
+      /one SQL statement/
+    )
+    await assert.rejects(
+      () => store.runFormOptionQuery(project, db.id, { sql: 'DELETE FROM lookup' }),
+      /SELECT or WITH/
+    )
+    await assert.rejects(
+      () => store.runFormOptionQuery(project, db.id, { sql: 'PRAGMA table_info(lookup)' }),
+      /SELECT or WITH/
+    )
+    await assert.rejects(
+      () =>
+        store.runFormOptionQuery(project, db.id, {
+          sql: 'SELECT id, name, province_id FROM lookup'
+        }),
+      /one or two columns/
+    )
+    await assert.rejects(
+      () =>
+        store.runFormOptionQuery(project, db.id, {
+          sql: 'SELECT name FROM lookup WHERE id = ?'
+        }),
+      /named placeholders/
+    )
+    await assert.rejects(
+      () =>
+        store.runFormOptionQuery(project, db.id, {
+          sql: 'SELECT name FORM lookup'
+        }),
+      /syntax error/i
+    )
+    await assert.rejects(
+      () =>
+        store.runFormOptionQuery(project, db.id, {
+          sql: 'WITH doomed AS (SELECT id FROM lookup) DELETE FROM lookup WHERE id IN (SELECT id FROM doomed) RETURNING name'
+        }),
+      /one or two columns|readonly|authorized|prohibited|single SELECT or WITH/i
+    )
+    const recursive = await store.runFormOptionQuery(project, db.id, {
+      sql: 'WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 3) SELECT x FROM cnt ORDER BY x'
+    })
+    assert.deepEqual(recursive.rows, [[1], [2], [3]])
+    const afterDenied = await store.query(project, db.id, { object: 'lookup' })
+    assert.equal(afterDenied.total, 4)
+  } finally {
+    await fs.rm(optionRoot, { recursive: true, force: true })
+  }
 }
 
 console.log('database tests passed')

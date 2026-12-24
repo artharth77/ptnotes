@@ -11,7 +11,7 @@ import type {
   DatabaseSaveViewInput,
   DatabaseUpdateRowInput
 } from '@shared/database'
-import type { DatabaseSaveFormInput } from '@shared/databaseForms'
+import type { DatabaseFormOptionQueryInput, DatabaseSaveFormInput } from '@shared/databaseForms'
 
 export function registerDatabaseIpc(store: DatabaseStore): void {
   rpc.handle('database:list', async (_e: InvokeCtx, project: string) =>
@@ -127,5 +127,10 @@ export function registerDatabaseIpc(store: DatabaseStore): void {
     'database:deleteForm',
     async (_e: InvokeCtx, project: string, id: string, formId: string) =>
       store.deleteForm(project, id, formId)
+  )
+  rpc.handle(
+    'database:runFormOptionQuery',
+    async (_e: InvokeCtx, project: string, id: string, input: DatabaseFormOptionQueryInput) =>
+      store.runFormOptionQuery(project, id, input)
   )
 }

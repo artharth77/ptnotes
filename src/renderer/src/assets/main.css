@@ -13812,6 +13812,10 @@ li.activity-item:hover {
   cursor: ew-resize;
 }
 
+.db-fd-resize-handle.is-height-only {
+  cursor: ns-resize;
+}
+
 .db-fd-label-preview,
 .db-form-use-label {
   width: 100%;
@@ -14093,4 +14097,770 @@ li.activity-item:hover {
 
 .db-fd-prop-issue.error .db-fd-issue-dot {
   background: var(--danger);
+}
+
+/* Data form palette colours */
+:root {
+  --form-hue-slate: #64748b;
+  --form-hue-red: #e5484d;
+  --form-hue-orange: #f76b15;
+  --form-hue-amber: #d9a024;
+  --form-hue-green: #30a46c;
+  --form-hue-teal: #0d9488;
+  --form-hue-blue: #3b82f6;
+  --form-hue-violet: #8b5cf6;
+  --form-color-slate-light: color-mix(in srgb, var(--form-hue-slate) 18%, var(--bg-elev));
+  --form-color-slate-dark: color-mix(in srgb, var(--form-hue-slate) 72%, var(--bg-elev));
+  --form-color-red-light: color-mix(in srgb, var(--form-hue-red) 18%, var(--bg-elev));
+  --form-color-red-dark: color-mix(in srgb, var(--form-hue-red) 72%, var(--bg-elev));
+  --form-color-orange-light: color-mix(in srgb, var(--form-hue-orange) 18%, var(--bg-elev));
+  --form-color-orange-dark: color-mix(in srgb, var(--form-hue-orange) 72%, var(--bg-elev));
+  --form-color-amber-light: color-mix(in srgb, var(--form-hue-amber) 18%, var(--bg-elev));
+  --form-color-amber-dark: color-mix(in srgb, var(--form-hue-amber) 72%, var(--bg-elev));
+  --form-color-green-light: color-mix(in srgb, var(--form-hue-green) 18%, var(--bg-elev));
+  --form-color-green-dark: color-mix(in srgb, var(--form-hue-green) 72%, var(--bg-elev));
+  --form-color-teal-light: color-mix(in srgb, var(--form-hue-teal) 18%, var(--bg-elev));
+  --form-color-teal-dark: color-mix(in srgb, var(--form-hue-teal) 72%, var(--bg-elev));
+  --form-color-blue-light: color-mix(in srgb, var(--form-hue-blue) 18%, var(--bg-elev));
+  --form-color-blue-dark: color-mix(in srgb, var(--form-hue-blue) 72%, var(--bg-elev));
+  --form-color-violet-light: color-mix(in srgb, var(--form-hue-violet) 18%, var(--bg-elev));
+  --form-color-violet-dark: color-mix(in srgb, var(--form-hue-violet) 72%, var(--bg-elev));
+}
+
+/* Data form designer: extended controls */
+.db-fd-input-preview-box.is-textarea {
+  align-items: flex-start;
+  padding: 4px 8px;
+  white-space: pre-wrap;
+}
+
+.db-fd-input-preview-box.is-dropdown {
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.db-fd-dropdown-arrow {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  font-size: 10px;
+}
+
+.db-fd-input-preview-box.is-segment {
+  align-items: center;
+  padding: 2px 4px;
+  overflow: hidden;
+}
+
+.db-fd-segment-preview {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  width: 100%;
+  max-height: 100%;
+  overflow: hidden;
+}
+
+.db-fd-segment-chip {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-elev);
+  color: var(--text-dim);
+  font-size: 10.5px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.db-fd-input-preview-box.is-checkbox {
+  justify-content: flex-start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.db-fd-checkbox-preview-control {
+  position: relative;
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--text-dim);
+  border-radius: 3px;
+  background: var(--bg);
+}
+
+.db-fd-checkbox-preview-control.is-switch {
+  width: 34px;
+  height: 18px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--border);
+}
+
+.db-fd-checkbox-preview-control.is-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--bg-elev);
+  box-shadow: 0 1px 2px color-mix(in srgb, #000 25%, transparent);
+}
+
+.db-fd-separator-preview {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.db-fd-separator-preview::before {
+  content: '';
+  position: absolute;
+  background: var(--text-faint);
+}
+
+.db-fd-separator-preview.horizontal::before {
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1px;
+}
+
+.db-fd-separator-preview.vertical::before {
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+}
+
+.db-fd-frame-preview {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border: 2px solid transparent;
+  border-radius: 4px;
+  box-sizing: border-box;
+}
+
+.db-fd-frame-preview-label {
+  position: absolute;
+  top: -9px;
+  left: 8px;
+  max-width: calc(100% - 16px);
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--bg-elev);
+  color: var(--text-dim);
+  font-size: 11px;
+  line-height: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Data form designer: properties */
+.db-fd-option-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.db-fd-option-head .btn.small {
+  padding: 2px 7px;
+  font-size: 11px;
+}
+
+.db-fd-option-empty {
+  color: var(--text-faint);
+  font-size: 11.5px;
+}
+
+.db-fd-options {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.db-fd-option-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+}
+
+.db-fd-option-row .text-field {
+  padding: 4px 6px;
+  font-size: 11.5px;
+}
+
+.db-fd-sql {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.db-fd-sql-input {
+  min-height: 72px;
+  padding: 6px 8px;
+  font-family: var(--code-font);
+  font-size: 11.5px;
+  line-height: 1.4;
+  resize: vertical;
+}
+
+.db-fd-params {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.db-fd-param {
+  display: grid;
+  grid-template-columns: minmax(0, 96px) minmax(0, 1fr);
+  align-items: center;
+  gap: 4px;
+}
+
+.db-fd-param-name {
+  overflow: hidden;
+  color: var(--accent);
+  font-family: var(--code-font);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-fd-param .text-field {
+  padding: 4px 6px;
+  font-size: 11.5px;
+}
+
+.db-fd-param .db-dropdown-btn {
+  padding: 4px 6px;
+  font-size: 11.5px;
+}
+
+.db-fd-sql-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.db-fd-sql-result {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text-dim);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.db-fd-sql-result.error {
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--border));
+  color: var(--danger);
+}
+
+.db-fd-sql-result-rows {
+  margin-top: 4px;
+  color: var(--text-dim);
+  font-family: var(--code-font);
+  font-size: 10.5px;
+}
+
+.db-fd-palette-colors {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.db-fd-color-swatch {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1;
+  min-height: 22px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.db-fd-color-swatch:hover {
+  border-color: var(--text-dim);
+}
+
+.db-fd-color-swatch.active {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.db-fd-color-swatch.is-none::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 4px;
+  background: linear-gradient(
+    135deg,
+    transparent 44%,
+    var(--danger) 44%,
+    var(--danger) 56%,
+    transparent 56%
+  );
+}
+
+/* Data form Use mode: extended controls */
+.db-fd-input-preview,
+.db-form-use-input {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 2px 4px;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.db-fd-input-preview.db-fd-input-label-left,
+.db-form-use-input.db-fd-input-label-left {
+  flex-direction: row;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.db-fd-input-preview-label,
+.db-form-use-input-label {
+  flex: 0 0 auto;
+  overflow: hidden;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  line-height: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-fd-input-label-left .db-fd-input-preview-label,
+.db-form-use-input.db-fd-input-label-left .db-form-use-input-label {
+  flex: 0 0 38%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.db-fd-input-preview-box {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text-faint);
+  font-size: 11.5px;
+  overflow: hidden;
+}
+
+.db-fd-input-preview.db-fd-input-label-left .db-fd-input-preview-box {
+  flex: 1 1 0%;
+  height: auto;
+}
+
+.db-form-use-control-wrap {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+}
+
+.db-form-use-input-control {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: auto;
+  padding: 4px 8px;
+  font-size: 13px;
+}
+
+.db-form-use-input.db-fd-input-label-left .db-form-use-control-wrap {
+  flex: 1 1 0%;
+}
+
+.db-form-use-textarea {
+  resize: none;
+  line-height: 1.35;
+  white-space: pre-wrap;
+}
+
+.db-form-use-control-wrap .db-dropdown-btn {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+  padding: 4px 8px;
+  font-size: 13px;
+}
+
+.db-form-use-checkbox-input {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.db-form-use-checkbox-input:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.db-form-use-checkbox-input.is-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 36px;
+  height: 20px;
+  border-radius: 10px;
+  background: var(--border);
+  transition: background 0.15s;
+  flex: 0 0 auto;
+}
+
+.db-form-use-checkbox-input.is-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px color-mix(in srgb, #000 25%, transparent);
+  transition: transform 0.15s;
+}
+
+.db-form-use-checkbox-input.is-switch:checked {
+  background: var(--accent);
+}
+
+.db-form-use-checkbox-input.is-switch:checked::after {
+  transform: translateX(16px);
+}
+
+.db-form-use-checkbox-input.is-switch:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.db-form-use-segments {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: center;
+  gap: 4px;
+  overflow: auto;
+  padding: 1px 0;
+}
+
+.db-form-use-segment {
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.db-form-use-segment:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.db-form-use-segment.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.db-form-use-segment.unknown {
+  border-style: dashed;
+}
+
+.db-form-use-segment:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.db-form-use-option-empty {
+  color: var(--text-faint);
+  font-size: 11.5px;
+}
+
+.db-form-use-option-state {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 10.5px;
+  line-height: 13px;
+}
+
+.db-form-use-option-state.loading {
+  color: var(--text-faint);
+}
+
+.db-form-use-option-state.error {
+  color: var(--danger);
+}
+
+.db-form-use-option-error-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-form-use-retry {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.db-form-use-retry:hover {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.db-form-use-separator {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.db-form-use-separator::before {
+  content: '';
+  position: absolute;
+  background: var(--border);
+}
+
+.db-form-use-separator.horizontal::before {
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1px;
+}
+
+.db-form-use-separator.vertical::before {
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+}
+
+.db-form-use-el-frame,
+.db-form-use-el-separator {
+  pointer-events: none;
+}
+
+.db-form-use-frame {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border: 2px solid transparent;
+  border-radius: 4px;
+  box-sizing: border-box;
+}
+
+.db-form-use-frame-label {
+  position: absolute;
+  top: -9px;
+  left: 8px;
+  max-width: calc(100% - 16px);
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--bg-elev);
+  color: var(--text-dim);
+  font-size: 11px;
+  line-height: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-form-use-input.db-fd-input-label-left .db-form-use-input-control {
+  height: auto;
+}
+
+.db-form-checking {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--text-dim);
+  font-size: 12.5px;
+}
+
+.db-form-checking-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: chat-spin 0.8s linear infinite;
+}
+
+/* Data form field label positions, alignment, and fixed dimensions */
+.db-fd-input-preview.db-fd-input-label-left,
+.db-form-use-input.db-fd-input-label-left,
+.db-fd-input-preview.db-fd-input-label-right,
+.db-form-use-input.db-fd-input-label-right {
+  flex-direction: row;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.db-fd-input-preview.db-fd-input-label-right,
+.db-form-use-input.db-fd-input-label-right {
+  flex-direction: row-reverse;
+}
+
+.db-fd-input-preview.db-fd-input-label-bottom,
+.db-form-use-input.db-fd-input-label-bottom {
+  flex-direction: column-reverse;
+}
+
+.db-fd-input-preview.db-fd-input-label-left .db-fd-input-preview-label,
+.db-fd-input-preview.db-fd-input-label-right .db-fd-input-preview-label,
+.db-form-use-input.db-fd-input-label-left .db-form-use-input-label,
+.db-form-use-input.db-fd-input-label-right .db-form-use-input-label {
+  flex: 0 0 38%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.db-fd-input-preview.db-fd-input-label-left .db-fd-input-preview-box,
+.db-fd-input-preview.db-fd-input-label-right .db-fd-input-preview-box,
+.db-form-use-input.db-fd-input-label-left .db-form-use-control-wrap,
+.db-form-use-input.db-fd-input-label-right .db-form-use-control-wrap {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+
+.db-fd-input-preview.db-fd-input-label-left .db-fd-input-preview-box,
+.db-fd-input-preview.db-fd-input-label-right .db-fd-input-preview-box {
+  height: auto;
+}
+
+.db-form-use-input.db-fd-input-label-left .db-form-use-input-control,
+.db-form-use-input.db-fd-input-label-right .db-form-use-input-control {
+  flex: 1 1 0%;
+  height: auto;
+}
+
+/* Textarea keeps its label at the top when labels sit beside the control. */
+.db-fd-input-preview.db-fd-preview-textarea.db-fd-input-label-left .db-fd-input-preview-label,
+.db-fd-input-preview.db-fd-preview-textarea.db-fd-input-label-right .db-fd-input-preview-label,
+.db-form-use-input.db-form-use-field-textarea.db-fd-input-label-left .db-form-use-input-label,
+.db-form-use-input.db-form-use-field-textarea.db-fd-input-label-right .db-form-use-input-label {
+  align-self: flex-start;
+  align-items: flex-start;
+}
+
+/* Checkbox/switch label placement is fixed by label position, not content alignment. */
+.db-fd-input-preview.db-fd-preview-checkbox,
+.db-form-use-input.db-form-use-field-checkbox {
+  padding: 1px 4px;
+}
+
+.db-fd-input-preview.db-fd-preview-checkbox .db-fd-input-preview-label,
+.db-form-use-input.db-form-use-field-checkbox .db-form-use-input-label {
+  flex: 0 0 auto;
+  display: block;
+  text-align: center;
+}
+
+.db-fd-input-preview.db-fd-preview-checkbox .db-fd-input-preview-box,
+.db-form-use-input.db-form-use-field-checkbox .db-form-use-control-wrap {
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+}
+
+.db-fd-input-preview-box.is-checkbox {
+  align-items: center;
+  justify-content: center;
+}
+
+.db-fd-input-preview.db-fd-preview-checkbox.db-fd-input-label-left,
+.db-fd-input-preview.db-fd-preview-checkbox.db-fd-input-label-right,
+.db-form-use-input.db-form-use-field-checkbox.db-fd-input-label-left,
+.db-form-use-input.db-form-use-field-checkbox.db-fd-input-label-right {
+  align-items: center;
+  gap: 8px;
+}
+
+.db-fd-input-preview.db-fd-preview-checkbox.db-fd-input-label-left,
+.db-form-use-input.db-form-use-field-checkbox.db-fd-input-label-left {
+  flex-direction: row;
+  justify-content: space-between;
+}
+
+.db-fd-input-preview.db-fd-preview-checkbox.db-fd-input-label-left .db-fd-input-preview-label,
+.db-form-use-input.db-form-use-field-checkbox.db-fd-input-label-left .db-form-use-input-label {
+  flex: 1 1 auto;
+  text-align: left;
+}
+
+.db-fd-input-preview.db-fd-preview-checkbox.db-fd-input-label-right,
+.db-form-use-input.db-form-use-field-checkbox.db-fd-input-label-right {
+  flex-direction: row-reverse;
+  justify-content: flex-start;
+}
+
+.db-fd-input-preview.db-fd-preview-checkbox.db-fd-input-label-right .db-fd-input-preview-label,
+.db-form-use-input.db-form-use-field-checkbox.db-fd-input-label-right .db-form-use-input-label {
+  flex: 0 1 auto;
+  text-align: right;
+}
+
+.db-fd-input-preview.db-fd-preview-checkbox.db-fd-input-label-top,
+.db-fd-input-preview.db-fd-preview-checkbox.db-fd-input-label-bottom,
+.db-form-use-input.db-form-use-field-checkbox.db-fd-input-label-top,
+.db-form-use-input.db-form-use-field-checkbox.db-fd-input-label-bottom {
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+}
+
+.db-fd-input-preview.db-fd-preview-checkbox.db-fd-input-label-top .db-fd-input-preview-label,
+.db-fd-input-preview.db-fd-preview-checkbox.db-fd-input-label-bottom .db-fd-input-preview-label,
+.db-form-use-input.db-form-use-field-checkbox.db-fd-input-label-top .db-form-use-input-label,
+.db-form-use-input.db-form-use-field-checkbox.db-fd-input-label-bottom .db-form-use-input-label {
+  flex: 0 0 auto;
+  max-width: 100%;
+  text-align: center;
 }
