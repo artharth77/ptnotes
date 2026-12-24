@@ -86,6 +86,8 @@ export function DropdownSelect({
         e.preventDefault()
         setOpen(false)
         if (option.value !== value) onChange(option.value)
+      } else if (e.key === 'Tab') {
+        setOpen(false)
       }
     }
     function onScroll(e: Event): void {

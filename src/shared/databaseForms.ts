@@ -483,6 +483,40 @@ export function createFormElement(
   return { ...base, kind, props: defaultButtonProps() }
 }
 
+/**
+ * Copies an element one cell down/right (clamped to the page).
+ * Editable controls never keep their column binding; a label that only repeated
+ * the old column name is cleared so the duplicate does not look pre-bound.
+ */
+export function duplicateFormElement(
+  layout: FormLayout,
+  elementId: string,
+  newId: string
+): { layout: FormLayout; element: FormElement } | null {
+  const source = layout.elements.find((element) => element.id === elementId)
+  if (!source) return null
+  const copy = JSON.parse(JSON.stringify(source)) as FormElement
+  const x = Math.max(0, Math.min(copy.x + 1, layout.page.width - copy.w))
+  const y = Math.max(0, Math.min(copy.y + 1, layout.page.height - copy.h))
+  const element: FormElement = isEditableElement(copy)
+    ? ({
+        ...copy,
+        id: newId,
+        x,
+        y,
+        props: {
+          ...copy.props,
+          column: null,
+          label: copy.props.label === copy.props.column ? '' : copy.props.label
+        }
+      } as FormElement)
+    : { ...copy, id: newId, x, y }
+  return {
+    layout: { ...layout, elements: [...layout.elements, element] },
+    element
+  }
+}
+
 export function isRequiredColumn(column: DatabaseColumn): boolean {
   const hasDefault =
     typeof column.defaultValue === 'string' &&
@@ -1220,6 +1254,15 @@ export function buildFormDependencyGraph(layout: FormLayout): FormDependencyGrap
     if (!order.includes(column)) order.push(column)
   }
   return { direct, order, sourcesByTarget }
+}
+
+/** Focus/Tab order in Use: visual top-to-bottom, then left-to-right. */
+export function formTabOrder(layout: FormLayout): FormElement[] {
+  return layout.elements
+    .map((element, index) => ({ element, index }))
+    .filter(({ element }) => isEditableElement(element) || element.kind === 'button')
+    .sort((a, b) => a.element.y - b.element.y || a.element.x - b.element.x || a.index - b.index)
+    .map(({ element }) => element)
 }
 
 export function formDownstreamTargets(graph: FormDependencyGraph, changedColumn: string): string[] {

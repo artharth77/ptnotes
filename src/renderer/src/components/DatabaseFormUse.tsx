@@ -1,12 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-  type KeyboardEvent as ReactKeyboardEvent
-} from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type {
   DatabaseCell,
   DatabaseColumn,
@@ -26,6 +18,7 @@ import {
   formSqlOptionsForColumn,
   formSqlParamFromValue,
   formStaticOptionsForColumn,
+  formTabOrder,
   isEditableElement,
   isRequiredColumn,
   parseFormOptionValue,
@@ -292,17 +285,10 @@ export function FormUse({
   const dependencyGraph = useMemo(() => buildFormDependencyGraph(layout), [layout])
 
   const tabIndexById = useMemo(() => {
-    const focusable = layout.elements
-      .map((element, index) => ({ element, index }))
-      .filter(
-        (entry): entry is { element: FormElement; index: number } =>
-          isEditableElement(entry.element) || entry.element.kind === 'button'
-      )
-      .sort((a, b) => a.element.y - b.element.y || a.element.x - b.element.x || a.index - b.index)
     const map = new Map<string, number>()
-    focusable.forEach((entry, index) => map.set(entry.element.id, index + 1))
+    formTabOrder(layout).forEach((element, index) => map.set(element.id, index + 1))
     return map
-  }, [layout.elements])
+  }, [layout])
 
   const [windowOffset, setWindowOffset] = useState(0)
   const [rows, setRows] = useState<DatabaseCell[][]>([])
@@ -317,8 +303,10 @@ export function FormUse({
   const [actionError, setActionError] = useState('')
   const [saving, setSaving] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
-  const [guardAction, setGuardAction] = useState<(() => void) | null>(null)
-  const [revertOpen, setRevertOpen] = useState(false)
+  const [guardAction, setGuardAction] = useState<{
+    run: () => void
+    afterSave: 'run' | 'skip'
+  } | null>(null)
   const [sqlOptionsByElement, setSqlOptionsByElement] = useState<
     Record<string, FormRuntimeOption[]>
   >({})
@@ -332,6 +320,11 @@ export function FormUse({
   const valuesRef = useRef<Record<string, string>>({})
   const modeRef = useRef<'existing' | 'new'>('existing')
   const selectedRowRef = useRef<DatabaseCell[] | undefined>(undefined)
+  const pageRef = useRef<HTMLDivElement>(null)
+  const lastLoadRef = useRef<{ offset: number; focusIndex: number | null }>({
+    offset: 0,
+    focusIndex: null
+  })
 
   const applyValues = useCallback((next: Record<string, string>): void => {
     valuesRef.current = next
@@ -481,6 +474,7 @@ export function FormUse({
   const loadWindow = useCallback(
     async (offset: number, focusIndex: number | null): Promise<void> => {
       if (!project || !activeDbId) return
+      lastLoadRef.current = { offset, focusIndex }
       const token = ++loadSeq.current
       setLoading(true)
       setLoadError('')
@@ -604,9 +598,9 @@ export function FormUse({
   }
 
   const runGuarded = useCallback(
-    (action: () => void): void => {
+    (action: () => void, afterSave: 'run' | 'skip' = 'run'): void => {
       if (hasEdits) {
-        setGuardAction(() => action)
+        setGuardAction({ run: action, afterSave })
         return
       }
       action()
@@ -639,7 +633,6 @@ export function FormUse({
   }, [runGuarded, startBlankNew])
 
   function revertCurrent(): void {
-    setRevertOpen(false)
     setActionError('')
     if (mode === 'new') {
       startBlankNew()
@@ -655,7 +648,8 @@ export function FormUse({
 
   function requestRevert(): void {
     if (!hasEdits) return
-    setRevertOpen(true)
+    // Saving already leaves the form clean, so there is nothing left to revert.
+    runGuarded(revertCurrent, 'skip')
   }
 
   function setFieldValue(column: string, value: string): void {
@@ -707,11 +701,11 @@ export function FormUse({
   }
 
   async function saveAndContinue(): Promise<void> {
-    if (!guardAction) return
-    const action = guardAction
+    const guard = guardAction
+    if (!guard) return
     const ok = await saveRecord(false)
     setGuardAction(null)
-    if (ok) action()
+    if (ok && guard.afterSave === 'run') guard.run()
   }
 
   async function confirmDelete(): Promise<void> {
@@ -1110,28 +1104,34 @@ export function FormUse({
   const pageWidth = layout.page.width * 8
   const pageHeight = layout.page.height * 8
 
-  function handlePageKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
-    if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return
-    const focusable = Array.from(
-      event.currentTarget.querySelectorAll<HTMLElement>('input, textarea, button')
-    )
-      .filter((node) => !node.hasAttribute('disabled') && node.tabIndex >= 0)
-      .sort((a, b) => a.tabIndex - b.tabIndex)
-    if (focusable.length === 0) {
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent): void {
+      if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return
+      if (event.defaultPrevented) return
+      if (document.querySelector('.modal-overlay')) return
+      const page = pageRef.current
+      if (!page) return
+      const focusable = Array.from(page.querySelectorAll<HTMLElement>('input, textarea, button'))
+        .filter((node) => !node.hasAttribute('disabled') && node.tabIndex >= 0)
+        .sort((a, b) => a.tabIndex - b.tabIndex)
+      if (focusable.length === 0) {
+        event.preventDefault()
+        return
+      }
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      const currentIndex = active ? focusable.indexOf(active) : -1
+      const nextIndex =
+        currentIndex === -1
+          ? event.shiftKey
+            ? focusable.length - 1
+            : 0
+          : (currentIndex + (event.shiftKey ? -1 : 1) + focusable.length) % focusable.length
       event.preventDefault()
-      return
+      focusable[nextIndex]?.focus()
     }
-    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    const currentIndex = active ? focusable.indexOf(active) : -1
-    const nextIndex =
-      currentIndex === -1
-        ? event.shiftKey
-          ? focusable.length - 1
-          : 0
-        : (currentIndex + (event.shiftKey ? -1 : 1) + focusable.length) % focusable.length
-    event.preventDefault()
-    focusable[nextIndex]?.focus()
-  }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   return (
     <div className="db-form-use">
@@ -1144,8 +1144,21 @@ export function FormUse({
       </div>
       {(actionError || loadError) && (
         <div className="db-action-error">
-          {actionError || loadError}
-          {(actionError || loadError) && (
+          <span>{actionError || loadError}</span>
+          <div className="db-form-use-error-actions">
+            {loadError && (
+              <button
+                type="button"
+                className="btn small"
+                onClick={() => {
+                  setLoadError('')
+                  const pending = lastLoadRef.current
+                  void loadWindow(pending.offset, pending.focusIndex)
+                }}
+              >
+                Retry
+              </button>
+            )}
             <button
               type="button"
               className="icon-btn small"
@@ -1157,15 +1170,15 @@ export function FormUse({
             >
               ✕
             </button>
-          )}
+          </div>
         </div>
       )}
       <div className="db-form-use-scroll">
         <div className="db-form-use-page-wrap" style={{ width: pageWidth, height: pageHeight }}>
           <div
+            ref={pageRef}
             className="db-form-use-page"
             style={{ width: pageWidth, height: pageHeight }}
-            onKeyDown={handlePageKeyDown}
           >
             {layout.elements.map(renderElement)}
           </div>
@@ -1174,21 +1187,32 @@ export function FormUse({
       </div>
 
       {guardAction && (
-        <Modal title="Unsaved changes" onClose={() => setGuardAction(null)}>
+        <Modal
+          title="Unsaved changes"
+          onClose={() => {
+            if (!saving) setGuardAction(null)
+          }}
+        >
           <p className="confirm-message">
-            This record has unsaved changes. Save before leaving it?
+            This record has unsaved changes. Save them before continuing?
           </p>
           <div className="modal-actions">
-            <button type="button" className="btn" onClick={() => setGuardAction(null)}>
+            <button
+              type="button"
+              className="btn"
+              disabled={saving}
+              onClick={() => setGuardAction(null)}
+            >
               Cancel
             </button>
             <button
               type="button"
               className="btn danger"
+              disabled={saving}
               onClick={() => {
-                const action = guardAction
+                const guard = guardAction
                 setGuardAction(null)
-                action()
+                guard.run()
               }}
             >
               Discard
@@ -1203,19 +1227,6 @@ export function FormUse({
             </button>
           </div>
         </Modal>
-      )}
-      {revertOpen && (
-        <ConfirmModal
-          title="Revert Changes"
-          message={
-            mode === 'new'
-              ? 'Discard all values in this new record?'
-              : 'Discard unsaved changes and restore the saved record?'
-          }
-          confirmLabel="Revert"
-          onClose={() => setRevertOpen(false)}
-          onConfirm={revertCurrent}
-        />
       )}
       {deleteOpen && (
         <ConfirmModal

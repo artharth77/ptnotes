@@ -59,6 +59,7 @@ import {
   formPaletteCssVar,
   formSqlParamFromValue,
   formStaticOptionsForColumn,
+  duplicateFormElement,
   isEditableElement,
   isOptionElement,
   isRequiredColumn,
@@ -700,32 +701,13 @@ export function FormDesigner({
   }, [selectedId, updateLayout])
 
   const duplicateSelected = useCallback(() => {
-    if (!selected) return
-    const currentLayout = layoutRef.current
-    const copy = cloneLayout({
-      version: currentLayout.version,
-      page: currentLayout.page,
-      elements: [selected]
-    }).elements[0]
+    if (!selectedId) return
     const id = newElementId()
-    const x = clamp(copy.x + 1, 0, Math.max(0, currentLayout.page.width - copy.w))
-    const y = clamp(copy.y + 1, 0, Math.max(0, currentLayout.page.height - copy.h))
-    const nextElement: FormElement = isEditableElement(copy)
-      ? ({
-          ...copy,
-          id,
-          x,
-          y,
-          props: {
-            ...copy.props,
-            column: null,
-            label: copy.props.label === copy.props.column ? '' : copy.props.label
-          }
-        } as FormElement)
-      : { ...copy, id, x, y }
-    updateLayout((previous) => ({ ...previous, elements: [...previous.elements, nextElement] }))
+    const duplicated = duplicateFormElement(layoutRef.current, selectedId, id)
+    if (!duplicated) return
+    updateLayout(() => duplicated.layout)
     setSelectedId(id)
-  }, [selected, updateLayout])
+  }, [selectedId, updateLayout])
 
   const reorderElement = useCallback(
     (dragId: string, targetId: string, before: boolean) => {
@@ -948,6 +930,7 @@ export function FormDesigner({
     }
     function onKeyDown(event: KeyboardEvent): void {
       if (event.defaultPrevented) return
+      if (document.querySelector('.modal-overlay')) return
       const mod = event.metaKey || event.ctrlKey
       if (mod && event.key.toLowerCase() === 'z') {
         if (isTypingTarget(event.target)) return

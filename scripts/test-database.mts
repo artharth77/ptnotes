@@ -48,6 +48,7 @@ import {
   createEmptyFormLayout,
   createFormElement,
   detectFormDependencyCycles,
+  duplicateFormElement,
   formDownstreamTargets,
   formElementFixedHeight,
   formElementFixedWidth,
@@ -58,6 +59,7 @@ import {
   formSqlOptionsForColumn,
   formSqlParamFromValue,
   formStaticOptionsForColumn,
+  formTabOrder,
   isFormPaletteColor,
   isRequiredColumn,
   normalizeFormLayout,
@@ -550,6 +552,110 @@ assert.equal(
   'left'
 )
 assert.deepEqual(parseStoredFormLayout(serializeFormLayout(formLayout)), formLayout)
+
+const tabOrderLayout = normalizeFormLayout({
+  version: 1,
+  page: { width: 100, height: 120 },
+  elements: [
+    {
+      id: 'tab-input-right',
+      kind: 'input',
+      x: 20,
+      y: 10,
+      w: 35,
+      h: 8,
+      props: { column: 'b', label: 'B' }
+    },
+    {
+      id: 'tab-button-left',
+      kind: 'button',
+      x: 1,
+      y: 10,
+      w: 14,
+      h: 5,
+      props: { action: 'save', text: 'Save' }
+    },
+    {
+      id: 'tab-label-ignored',
+      kind: 'label',
+      x: 0,
+      y: 0,
+      w: 25,
+      h: 4,
+      props: { text: 'Title' }
+    },
+    {
+      id: 'tab-dropdown-top',
+      kind: 'dropdown',
+      x: 30,
+      y: 2,
+      w: 35,
+      h: 8,
+      props: { column: 'a', label: 'A', options: { kind: 'yesNo' } }
+    },
+    {
+      id: 'tab-input-left',
+      kind: 'input',
+      x: 5,
+      y: 10,
+      w: 35,
+      h: 8,
+      props: { column: 'c', label: 'C' }
+    }
+  ]
+})
+assert.deepEqual(
+  formTabOrder(tabOrderLayout).map((element) => element.id),
+  ['tab-dropdown-top', 'tab-button-left', 'tab-input-left', 'tab-input-right']
+)
+
+const duplicateLayout = normalizeFormLayout({
+  version: 1,
+  page: { width: 100, height: 120 },
+  elements: [
+    {
+      id: 'dup-input',
+      kind: 'input',
+      x: 99,
+      y: 0,
+      w: 35,
+      h: 8,
+      props: { column: 'email', label: 'email' }
+    },
+    {
+      id: 'dup-label',
+      kind: 'label',
+      x: 10,
+      y: 10,
+      w: 25,
+      h: 4,
+      props: { text: 'Name', column: 'name' }
+    }
+  ]
+})
+const duplicatedInput = duplicateFormElement(duplicateLayout, 'dup-input', 'dup-input-2')
+assert.ok(duplicatedInput)
+assert.equal(duplicatedInput.element.id, 'dup-input-2')
+assert.equal(duplicatedInput.element.x, 65)
+assert.equal(duplicatedInput.element.y, 1)
+assert.equal(
+  duplicatedInput.element.kind === 'input' ? duplicatedInput.element.props.column : 'x',
+  null
+)
+assert.equal(
+  duplicatedInput.element.kind === 'input' ? duplicatedInput.element.props.label : 'x',
+  ''
+)
+assert.equal(duplicatedInput.layout.elements.length, 3)
+assert.equal(duplicateLayout.elements.length, 2)
+const duplicatedLabel = duplicateFormElement(duplicateLayout, 'dup-label', 'dup-label-2')
+assert.ok(duplicatedLabel)
+assert.equal(duplicatedLabel.element.kind, 'label')
+if (duplicatedLabel.element.kind === 'label') {
+  assert.equal(duplicatedLabel.element.props.column, 'name')
+  assert.equal(duplicatedLabel.element.props.text, 'Name')
+}
+assert.equal(duplicateFormElement(duplicateLayout, 'missing', 'x'), null)
 assert.throws(
   () => normalizeFormLayout({ version: 2, page: { width: 100, height: 120 }, elements: [] }),
   /Unsupported form layout version/
@@ -1504,6 +1610,24 @@ const unknownActionValidation = validateDatabaseForm(
   formTableWith([])
 )
 assert.ok(unknownActionValidation.errors.some((issue) => /unknown action/.test(issue.message)))
+
+const missingTableValidation = validateDatabaseForm(
+  { object: 'gone', layout: createEmptyFormLayout() },
+  null
+)
+assert.ok(
+  missingTableValidation.errors.some((issue) => /Table "gone" no longer exists/.test(issue.message))
+)
+
+const changedColumnTypeValidation = validateDatabaseForm(
+  { object: 'people', layout: boundEmailLayout },
+  formTableWith([formColumn('email', 'boolean')])
+)
+assert.ok(
+  changedColumnTypeValidation.errors.some((issue) =>
+    /does not support .* column "email"/.test(issue.message)
+  )
+)
 
 function singleOptionLayout(props: Record<string, unknown>, column = 'a'): FormLayout {
   return normalizeFormLayout({

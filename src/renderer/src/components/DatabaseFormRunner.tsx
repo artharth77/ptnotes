@@ -100,17 +100,25 @@ export function FormRunner({ form }: { form: DatabaseForm }): React.JSX.Element 
       const seq = ++sqlSeq.current
       const timer = window.setTimeout(() => {
         if (seq !== sqlSeq.current) return
-        if (openingCheckRef.current) {
-          openingCheckRef.current = false
-          setOpeningCheck(false)
-          setShowIssues(true)
-          setMode('design')
-        }
         setSqlCheck((previous) =>
           previous.signature === '[]' && !previous.checking && previous.issues.length === 0
             ? previous
             : { signature: '[]', checking: false, issues: [] }
         )
+        if (openingCheckRef.current) {
+          openingCheckRef.current = false
+          setOpeningCheck(false)
+          setShowIssues(true)
+          setMode('design')
+          return
+        }
+        if (pendingUseRef.current) {
+          pendingUseRef.current = false
+          setPendingUse(false)
+          const canUse = baseErrorCount === 0
+          setShowIssues(!canUse)
+          setMode(canUse ? 'use' : 'design')
+        }
       }, 0)
       return () => window.clearTimeout(timer)
     }
