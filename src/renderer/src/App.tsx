@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useAppStore } from './store/useAppStore'
+import { useDatabaseStore } from './store/useDatabaseStore'
 import { friendlyError } from './errors'
 import { TopBar } from './components/TopBar'
 import { MdiIcon } from './components/MdiIcon'
@@ -11,7 +12,8 @@ import {
   mdiChartTimeline,
   mdiNotebookOutline,
   mdiViewDashboardOutline,
-  mdiCalendarMonth
+  mdiCalendarMonth,
+  mdiDatabase
 } from '@mdi/js'
 import { NoteList } from './components/NoteList'
 import { NewNoteModal } from './components/NewNoteModal'
@@ -20,6 +22,8 @@ import { KanbanBoard } from './components/KanbanBoard'
 import { KanbanCardModal } from './components/KanbanCardModal'
 import { PlannerPanel } from './components/PlannerPanel'
 import { PlannerEditor } from './components/PlannerEditor'
+import { DatabasePanel } from './components/DatabasePanel'
+import { DatabaseWorkspace } from './components/DatabaseWorkspace'
 import { MarkdownEditor } from './components/MarkdownEditor'
 import { runEditorSelectAll } from './editor/selectAll'
 import { FileTreePanel, FileListPanel } from './components/FileExplorer'
@@ -63,6 +67,13 @@ const SIDEBAR_MAX = 560
 const CHAT_MIN = 280
 const CHAT_MAX = 720
 
+function refreshDatabaseAfterTool(activeProject: string | null): void {
+  if (!activeProject) return
+  const dbState = useDatabaseStore.getState()
+  if (dbState.project !== activeProject) return
+  void dbState.refreshAfterExternalWrite()
+}
+
 function hasOpenOverlay(): boolean {
   const s = useAppStore.getState()
   return (
@@ -83,6 +94,8 @@ const KANBAN_TOOLS = new Set([
 ])
 
 const NOTE_TOOLS = new Set(['create_note', 'update_note', 'delete_note'])
+
+const DATABASE_WRITE_TOOLS = new Set(['database_execute'])
 
 const PLANNER_TOOLS = new Set([
   'list_schedules',
@@ -138,6 +151,7 @@ function VTabs({
     { id: 'notes', icon: mdiNotebookOutline, title: 'Notes' },
     { id: 'kanban', icon: mdiBulletinBoard, title: 'Kanban' },
     { id: 'planner', icon: mdiChartTimeline, title: 'Planner' },
+    { id: 'database', icon: mdiDatabase, title: 'Data' },
     { id: 'files', icon: tab === 'files' ? mdiFolderOpenOutline : mdiFolderOutline, title: 'Files' }
   ]
 
@@ -384,7 +398,8 @@ function ConfirmDeleteDialog(): React.JSX.Element {
 
   return (
     <ConfirmModal
-      title="Confirm Delete"
+      title={req.title ?? 'Confirm Delete'}
+      confirmLabel={req.confirmLabel}
       onClose={() => void respond(false)}
       onConfirm={() => void respond(true)}
       message={req.message}
@@ -678,6 +693,9 @@ function App(): React.JSX.Element {
                   void state.loadCalendar()
                 }
               }
+              if (DATABASE_WRITE_TOOLS.has(tc.name)) {
+                refreshDatabaseAfterTool(state.activeProject)
+              }
             }
           }
           break
@@ -772,19 +790,28 @@ function App(): React.JSX.Element {
             void state.loadCalendar()
           }
         }
+        if (DATABASE_WRITE_TOOLS.has(doneTool.name)) {
+          refreshDatabaseAfterTool(state.activeProject)
+        }
       }
     })
   }, [])
 
   // Global panel shortcuts: Cmd/Ctrl+Shift+C toggles chat, Cmd/Ctrl+Shift+M toggles modules,
-  // Cmd/Ctrl+Shift+G toggles the bots group chat
+  // Cmd/Ctrl+Shift+G toggles the bots group chat, Cmd/Ctrl+Shift+D opens the Data tab
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent): void {
       const mod = (isMacPlatform() ? e.metaKey : e.ctrlKey) && e.shiftKey
       if (!mod || e.altKey) return
       const key = e.key.toLowerCase()
-      if (key !== 'c' && key !== 'm' && key !== 'g') return
+      if (key !== 'c' && key !== 'm' && key !== 'g' && key !== 'd') return
       if (hasOpenOverlay()) return
+      if (key === 'd') {
+        if (!activeProject) return
+        e.preventDefault()
+        useAppStore.getState().setTab('database')
+        return
+      }
       e.preventDefault()
       const view = key === 'c' ? 'chat' : key === 'm' ? 'modules' : 'bots'
       if (view !== 'chat' && !activeProject) return
@@ -889,6 +916,8 @@ function App(): React.JSX.Element {
                   <KanbanPanel />
                 ) : tab === 'planner' ? (
                   <PlannerPanel />
+                ) : tab === 'database' ? (
+                  <DatabasePanel />
                 ) : tab === 'files' ? (
                   <FileTreePanel />
                 ) : (
@@ -909,6 +938,8 @@ function App(): React.JSX.Element {
           <main className="main-area">
             {tab === 'dashboard' ? (
               <DashboardPage />
+            ) : tab === 'database' ? (
+              <DatabaseWorkspace />
             ) : tab === 'files' ? (
               <FileListPanel key={activeProject} />
             ) : tab === 'planner' ? (

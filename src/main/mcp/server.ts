@@ -58,7 +58,12 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 }
 
 function categoriesEqual(a: McpServerCategories, b: McpServerCategories): boolean {
-  return a.notes === b.notes && a.kanban === b.kanban && a.planner === b.planner
+  return (
+    a.notes === b.notes &&
+    a.kanban === b.kanban &&
+    a.planner === b.planner &&
+    a.database === b.database
+  )
 }
 
 interface McpNetworkAddress {

@@ -71,6 +71,30 @@ import type {
   ToolsetSettings
 } from './types'
 import type { DashboardSnapshot } from './dashboard'
+import type {
+  DatabaseAlterTableInput,
+  DatabaseBackup,
+  DatabaseBlobPreview,
+  DatabaseBlobReadInput,
+  DatabaseCreateTableInput,
+  DatabaseDeleteRowInput,
+  DatabaseInsertRowInput,
+  DatabaseMeta,
+  DatabaseQueryRequest,
+  DatabaseQueryResult,
+  DatabaseSavedQuery,
+  DatabaseSaveQueryInput,
+  DatabaseSaveViewInput,
+  DatabaseSchema,
+  DatabaseSqlResult,
+  DatabaseUpdateRowInput
+} from './database'
+import type {
+  DatabaseForm,
+  DatabaseFormOptionQueryInput,
+  DatabaseFormOptionQueryResult,
+  DatabaseSaveFormInput
+} from './databaseForms'
 import type { ScheduleJobEvent } from './scheduleJobs'
 
 /** Which runtime the API is served by: the Electron preload or the web bridge. */
@@ -399,6 +423,93 @@ export function createApi(t: Transport) {
     dashboard: {
       getSnapshot: (project: string): Promise<DashboardSnapshot> =>
         invoke('dashboard:getSnapshot', project)
+    },
+
+    database: {
+      listDatabases: (project: string): Promise<DatabaseMeta[]> => invoke('database:list', project),
+      createDatabase: (project: string, name: string): Promise<DatabaseMeta> =>
+        invoke('database:create', project, name),
+      renameDatabase: (project: string, id: string, newName: string): Promise<DatabaseMeta[]> =>
+        invoke('database:rename', project, id, newName),
+      deleteDatabase: (project: string, id: string): Promise<DatabaseMeta[]> =>
+        invoke('database:delete', project, id),
+      schema: (project: string, id: string): Promise<DatabaseSchema> =>
+        invoke('database:schema', project, id),
+      query: (
+        project: string,
+        id: string,
+        request: DatabaseQueryRequest
+      ): Promise<DatabaseQueryResult> => invoke('database:query', project, id, request),
+      createTable: (
+        project: string,
+        id: string,
+        input: DatabaseCreateTableInput
+      ): Promise<DatabaseSchema> => invoke('database:createTable', project, id, input),
+      alterTable: (
+        project: string,
+        id: string,
+        input: DatabaseAlterTableInput
+      ): Promise<DatabaseSchema> => invoke('database:alterTable', project, id, input),
+      deleteTable: (project: string, id: string, name: string): Promise<DatabaseSchema> =>
+        invoke('database:deleteTable', project, id, name),
+      insertRow: (project: string, id: string, input: DatabaseInsertRowInput): Promise<number> =>
+        invoke('database:insertRow', project, id, input),
+      updateRow: (project: string, id: string, input: DatabaseUpdateRowInput): Promise<number> =>
+        invoke('database:updateRow', project, id, input),
+      deleteRow: (project: string, id: string, input: DatabaseDeleteRowInput): Promise<number> =>
+        invoke('database:deleteRow', project, id, input),
+      runSql: (project: string, id: string, sql: string): Promise<DatabaseSqlResult> =>
+        invoke('database:runSql', project, id, sql),
+      listQueries: (project: string, id: string): Promise<DatabaseSavedQuery[]> =>
+        invoke('database:listQueries', project, id),
+      saveQuery: (
+        project: string,
+        id: string,
+        input: DatabaseSaveQueryInput
+      ): Promise<DatabaseSavedQuery[]> => invoke('database:saveQuery', project, id, input),
+      deleteQuery: (project: string, id: string, queryId: string): Promise<DatabaseSavedQuery[]> =>
+        invoke('database:deleteQuery', project, id, queryId),
+      saveView: (
+        project: string,
+        id: string,
+        input: DatabaseSaveViewInput
+      ): Promise<DatabaseSchema> => invoke('database:saveView', project, id, input),
+      deleteView: (project: string, id: string, name: string): Promise<DatabaseSchema> =>
+        invoke('database:deleteView', project, id, name),
+      listForms: (project: string, id: string): Promise<DatabaseForm[]> =>
+        invoke('database:listForms', project, id),
+      saveForm: (
+        project: string,
+        id: string,
+        input: DatabaseSaveFormInput
+      ): Promise<DatabaseForm[]> => invoke('database:saveForm', project, id, input),
+      renameForm: (
+        project: string,
+        id: string,
+        formId: string,
+        name: string
+      ): Promise<DatabaseForm[]> => invoke('database:renameForm', project, id, formId, name),
+      deleteForm: (project: string, id: string, formId: string): Promise<DatabaseForm[]> =>
+        invoke('database:deleteForm', project, id, formId),
+      runFormOptionQuery: (
+        project: string,
+        id: string,
+        input: DatabaseFormOptionQueryInput
+      ): Promise<DatabaseFormOptionQueryResult> =>
+        invoke('database:runFormOptionQuery', project, id, input),
+      listBackups: (project: string, id: string): Promise<DatabaseBackup[]> =>
+        invoke('database:listBackups', project, id),
+      createBackup: (project: string, id: string, label?: string): Promise<DatabaseBackup[]> =>
+        invoke('database:createBackup', project, id, label),
+      deleteBackup: (project: string, id: string, filename: string): Promise<DatabaseBackup[]> =>
+        invoke('database:deleteBackup', project, id, filename),
+      restoreBackup: (project: string, id: string, filename: string): Promise<DatabaseMeta[]> =>
+        invoke('database:restoreBackup', project, id, filename),
+      readBlob: (
+        project: string,
+        id: string,
+        input: DatabaseBlobReadInput
+      ): Promise<DatabaseBlobPreview> => invoke('database:readBlob', project, id, input)
     },
 
     gallery: {

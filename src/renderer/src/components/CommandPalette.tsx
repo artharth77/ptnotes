@@ -4,6 +4,7 @@ import {
   mdiBrightness4,
   mdiAutoFix,
   mdiCogOutline,
+  mdiDatabase,
   mdiFolderOpenOutline,
   mdiMenu,
   mdiMessageTextOutline,
@@ -193,6 +194,8 @@ function useActions(): CommandPaletteAction[] {
       switchTab('notes', 'Notes', mdiViewListOutline),
       switchTab('kanban', 'Kanban', mdiViewGridOutline),
       switchTab('planner', 'Planner', mdiViewDashboardOutline),
+      switchTab('database', 'Data', mdiDatabase),
+      switchTab('files', 'Files', mdiFolderOpenOutline),
       switchTab('modules', 'Modules', mdiViewModuleOutline),
       ...(tab === 'dashboard'
         ? []

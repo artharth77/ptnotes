@@ -24,7 +24,8 @@ export function normalizeMcpServerSettings(value: unknown): McpServerSettings {
     categories: {
       notes: categories.notes !== false,
       kanban: categories.kanban !== false,
-      planner: categories.planner !== false
+      planner: categories.planner !== false,
+      database: categories.database === true
     }
   }
 }

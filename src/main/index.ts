@@ -30,6 +30,9 @@ import { getMcpClientManager } from './mcp/external'
 import { getMcpServerHost } from './mcp/server'
 import { registerBotsIpc } from './ipc/bots'
 import { registerJobsIpc } from './ipc/jobs'
+import { DatabaseStore } from './database/store'
+import { registerDatabaseIpc } from './ipc/database'
+import { shutdownDatabaseRunner } from './database/runner'
 import { BotsStore } from './bots/db'
 import { JobsStore } from './jobs/db'
 import { JobScheduler } from './jobs/scheduler'
@@ -455,6 +458,7 @@ async function initCore(): Promise<PTNotesService> {
   // jobs live in the root-level `<root>/.data/jobs/` and fan out to every project.
   const jobsStore = new JobsStore(() => service.root)
   jobsStoreRef = jobsStore
+  const databaseStore = new DatabaseStore(() => service.root)
   const jobAbortController = new AbortController()
   jobAbortControllerRef = jobAbortController
   const listProjectNames = async (): Promise<string[]> => {
@@ -527,6 +531,7 @@ async function initCore(): Promise<PTNotesService> {
   registerSettingsIpc(service, settingsStore, (newRoot) => {
     botsStoreRef?.setRootDir(newRoot)
     jobsStoreRef?.setRootDir(newRoot)
+    databaseStore.setRootDir(newRoot)
     groupChatForwarder.current?.closeAll()
   })
   registerSkillsIpc(service)
@@ -536,6 +541,7 @@ async function initCore(): Promise<PTNotesService> {
   registerMcpServerIpc(service, settingsStore)
   registerBotsIpc(botsStore, groupChatManager, moduleManager!)
   registerJobsIpc(jobsStore, jobSchedulerRef!)
+  registerDatabaseIpc(databaseStore)
 
   registerDiagramsIpc()
   registerInfographicIpc()
@@ -663,4 +669,5 @@ app.on('will-quit', () => {
   shutdownDiagramRenderer()
   shutdownInfographicRenderer()
   shutdownPdfRenderer()
+  shutdownDatabaseRunner()
 })

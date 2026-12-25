@@ -19,7 +19,8 @@ export default defineConfig({
           'infographic-render-worker': resolve(
             'src/main/modules/shared/infographic-render-worker.ts'
           ),
-          'pdf-render-worker': resolve('src/main/pdf/pdf-render-worker.ts')
+          'pdf-render-worker': resolve('src/main/pdf/pdf-render-worker.ts'),
+          'database-worker': resolve('src/main/database/database-worker.ts')
         }
       }
     }
