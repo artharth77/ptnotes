@@ -12,6 +12,7 @@ import {
   type DatabaseSqlParam,
   type DatabaseSort
 } from '@shared/database'
+import type { FormElement } from '@shared/databaseForms'
 import { DatabaseStore } from '../database/store'
 import type { PTTool, ToolContext } from './tools'
 
@@ -145,7 +146,7 @@ export const databaseTools: PTTool[] = [
       function: {
         name: 'database_schema',
         description:
-          'Inspect the project databases workspace. Omit `database` to list every SQLite database in the project with table/view counts; pass a database id or name to get its tables, views, columns, primary keys, editable status, saved queries and bound forms. Call this before writing SQL so you know exact table and column names.',
+          'Inspect the project databases workspace. Omit `database` to list every SQLite database in the project with table/view counts; pass a database id or name to get its tables, views, columns, primary keys, editable status, saved queries and bound forms. Form frames are containers whose children have x/y relative to their frame. Call this before writing SQL so you know exact table and column names.',
         parameters: {
           type: 'object',
           properties: {
@@ -218,12 +219,8 @@ export const databaseTools: PTTool[] = [
             tables: schema.tables.map(formatObject),
             views: schema.views.map(formatObject),
             savedQueries: queries.map((q) => ({ id: q.id, name: q.name, sql: q.sql })),
-            forms: forms.map((f) => ({
-              id: f.id,
-              name: f.name,
-              object: f.object,
-              page: f.layout.page,
-              elements: f.layout.elements.map((element) => ({
+            forms: forms.map((f) => {
+              const summarizeElement = (element: FormElement): Record<string, unknown> => ({
                 kind: element.kind,
                 x: element.x,
                 y: element.y,
@@ -236,7 +233,10 @@ export const databaseTools: PTTool[] = [
                     : element.kind === 'separator'
                       ? { orientation: element.props.orientation }
                       : element.kind === 'frame'
-                        ? { label: element.props.label }
+                        ? {
+                            label: element.props.label,
+                            children: element.children.map(summarizeElement)
+                          }
                         : 'column' in element.props
                           ? {
                               column: element.props.column,
@@ -246,8 +246,15 @@ export const databaseTools: PTTool[] = [
                                 : {})
                             }
                           : {})
-              }))
-            }))
+              })
+              return {
+                id: f.id,
+                name: f.name,
+                object: f.object,
+                page: f.layout.page,
+                elements: f.layout.elements.map(summarizeElement)
+              }
+            })
           }
         })
       } catch (err) {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { mdiFormSelect, mdiPencilOutline, mdiPlayOutline, mdiTrashCanOutline } from '@mdi/js'
 import type { FormLayout } from '@shared/databaseForms'
 import {
+  allFormElements,
   formOptionQueryTargets,
   validateDatabaseForm,
   type DatabaseForm,
@@ -21,7 +22,7 @@ function initialFormPlan(
   table: Parameters<typeof validateDatabaseForm>[1]
 ): { mode: FormMode; pendingCheck: boolean; hasErrors: boolean } {
   const base = validateDatabaseForm({ object: form.object, layout: form.layout }, table)
-  const eligible = form.layout.elements.length > 0 && base.errors.length === 0
+  const eligible = allFormElements(form.layout).length > 0 && base.errors.length === 0
   const pendingCheck = eligible && formOptionQueryTargets(form.layout).length > 0
   return {
     mode: eligible && !pendingCheck ? 'use' : 'design',
@@ -273,7 +274,7 @@ export function FormRunner({ form }: { form: DatabaseForm }): React.JSX.Element 
   }
 
   const displayName = draft.name.trim() || form.name
-  const elementCount = draft.layout.elements.length
+  const elementCount = allFormElements(draft.layout).length
   const meta = table
     ? `Table ${table.name} · ${elementCount} element${elementCount === 1 ? '' : 's'}`
     : `Table ${form.object} (missing)`

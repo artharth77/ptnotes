@@ -40,6 +40,7 @@ import {
   FORM_INPUT_FIXED_HEIGHT,
   FORM_LAYOUT_VERSION,
   FORM_PALETTE_COLORS,
+  allFormElements,
   applyFieldLabelPosition,
   applyLabelRotation,
   applySeparatorOrientation,
@@ -49,9 +50,11 @@ import {
   createFormElement,
   detectFormDependencyCycles,
   duplicateFormElement,
+  findFormElementLocation,
   formDownstreamTargets,
   formElementFixedHeight,
   formElementFixedWidth,
+  formElementLocations,
   formElementMinSize,
   formOptionKey,
   formOptionQueryTargets,
@@ -60,6 +63,7 @@ import {
   formSqlParamFromValue,
   formStaticOptionsForColumn,
   formTabOrder,
+  insertFormElement,
   isFormPaletteColor,
   isRequiredColumn,
   normalizeFormLayout,
@@ -67,8 +71,14 @@ import {
   parseSqlPlaceholders,
   parseStoredFormLayout,
   reconcileSqlParams,
+  removeFormElement,
+  reorderFormElement,
+  reorderFormElementRelative,
+  reparentFormElement,
   runtimeOptionsFromQueryResult,
   serializeFormLayout,
+  setFormElementPosition,
+  updateFormElement,
   sqlPlaceholderNameForColumn,
   validateDatabaseForm,
   withUnknownFormOption,
@@ -1745,6 +1755,633 @@ assert.ok(
   ).some((message) => /must use a column that is on the form/.test(message))
 )
 
+// ---- form frames as containers ----
+
+const newFrameElement = createFormElement('frame', 0, 0, 'new-frame')
+assert.equal(newFrameElement.kind, 'frame')
+assert.deepEqual(newFrameElement.kind === 'frame' ? newFrameElement.children : null, [])
+
+const legacyFrameLayout = normalizeFormLayout({
+  version: FORM_LAYOUT_VERSION,
+  page: { width: 100, height: 120 },
+  elements: [
+    {
+      id: 'legacy-frame',
+      kind: 'frame',
+      x: 1,
+      y: 2,
+      w: 30,
+      h: 20,
+      props: { label: 'Legacy' }
+    }
+  ]
+})
+const normalizedLegacyFrame = legacyFrameLayout.elements[0]
+assert.equal(normalizedLegacyFrame.kind, 'frame')
+assert.deepEqual(normalizedLegacyFrame.kind === 'frame' ? normalizedLegacyFrame.children : null, [])
+
+assert.throws(
+  () =>
+    normalizeFormLayout({
+      version: FORM_LAYOUT_VERSION,
+      page: { width: 100, height: 120 },
+      elements: [
+        {
+          id: 'outer-frame',
+          kind: 'frame',
+          x: 1,
+          y: 1,
+          w: 60,
+          h: 60,
+          props: { label: 'Outer' },
+          children: [
+            {
+              id: 'inner-frame',
+              kind: 'frame',
+              x: 1,
+              y: 1,
+              w: 20,
+              h: 20,
+              props: { label: 'Inner' },
+              children: []
+            }
+          ]
+        }
+      ]
+    }),
+  /Frames cannot be nested/
+)
+
+assert.throws(
+  () =>
+    normalizeFormLayout({
+      version: FORM_LAYOUT_VERSION,
+      page: { width: 100, height: 120 },
+      elements: [
+        labelElement,
+        {
+          id: 'duplicate-frame',
+          kind: 'frame',
+          x: 10,
+          y: 10,
+          w: 40,
+          h: 30,
+          props: { label: 'Dup' },
+          children: [{ ...labelElement, id: labelElement.id, x: 1, y: 1 }]
+        }
+      ]
+    }),
+  /Duplicate form element id/
+)
+
+const framedLayout = normalizeFormLayout({
+  version: FORM_LAYOUT_VERSION,
+  page: { width: 100, height: 120 },
+  elements: [
+    {
+      id: 'tree-frame',
+      kind: 'frame',
+      x: 10,
+      y: 20,
+      w: 50,
+      h: 40,
+      props: { label: 'Group', fill: 'blue-light', border: 'slate-dark' },
+      children: [
+        {
+          id: 'tree-child-input',
+          kind: 'input',
+          x: 2,
+          y: 3,
+          w: 35,
+          h: 8,
+          props: { column: 'email', label: 'Email' }
+        },
+        {
+          id: 'tree-child-label',
+          kind: 'label',
+          x: 1,
+          y: 1,
+          w: 25,
+          h: 4,
+          props: { text: 'Hello' }
+        }
+      ]
+    },
+    {
+      id: 'tree-root',
+      kind: 'label',
+      x: 70,
+      y: 5,
+      w: 20,
+      h: 4,
+      props: { text: 'Root' }
+    }
+  ]
+})
+assert.deepEqual(parseStoredFormLayout(serializeFormLayout(framedLayout)), framedLayout)
+
+const framedLocations = formElementLocations(framedLayout)
+assert.deepEqual(
+  framedLocations.map((location) => location.element.id),
+  ['tree-frame', 'tree-child-input', 'tree-child-label', 'tree-root']
+)
+assert.deepEqual(
+  allFormElements(framedLayout).map((element) => element.id),
+  ['tree-frame', 'tree-child-input', 'tree-child-label', 'tree-root']
+)
+const framedInputLocation = findFormElementLocation(framedLayout, 'tree-child-input')
+assert.ok(framedInputLocation)
+assert.equal(framedInputLocation.parentId, 'tree-frame')
+assert.equal(framedInputLocation.absoluteX, 12)
+assert.equal(framedInputLocation.absoluteY, 23)
+assert.equal(framedInputLocation.index, 0)
+const framedRootLocation = findFormElementLocation(framedLayout, 'tree-root')
+assert.ok(framedRootLocation)
+assert.equal(framedRootLocation.parentId, null)
+assert.equal(framedRootLocation.absoluteX, 70)
+assert.equal(framedRootLocation.absoluteY, 5)
+
+const updatedFramedLayout = updateFormElement(framedLayout, 'tree-child-input', (element) => ({
+  ...element,
+  x: 4
+}))
+const updatedFramedLocation = findFormElementLocation(updatedFramedLayout, 'tree-child-input')
+assert.ok(updatedFramedLocation)
+assert.equal(updatedFramedLocation.element.x, 4)
+assert.equal(updatedFramedLocation.absoluteX, 14)
+const originalFramedInput = findFormElementLocation(framedLayout, 'tree-child-input')
+assert.equal(originalFramedInput?.element.x, 2)
+assert.equal(
+  updateFormElement(framedLayout, 'missing', (element) => element),
+  framedLayout
+)
+
+const insertedChild = createFormElement('button', 0, 30, 'inserted-child')
+const insertedFrameLayout = insertFormElement(framedLayout, 'tree-frame', insertedChild)
+const insertedFrame = insertedFrameLayout.elements[0]
+assert.ok(insertedFrame.kind === 'frame')
+assert.deepEqual(
+  insertedFrame.children.map((child) => child.id),
+  ['tree-child-input', 'tree-child-label', 'inserted-child']
+)
+const nestedInsertLayout = insertFormElement(framedLayout, 'tree-frame', newFrameElement)
+assert.equal(nestedInsertLayout, framedLayout)
+
+const removedChildResult = removeFormElement(framedLayout, 'tree-child-label')
+assert.equal(removedChildResult.removed?.id, 'tree-child-label')
+const removedChildFrame = removedChildResult.layout.elements[0]
+assert.ok(removedChildFrame.kind === 'frame')
+assert.deepEqual(
+  removedChildFrame.children.map((child) => child.id),
+  ['tree-child-input']
+)
+const removedFrameResult = removeFormElement(framedLayout, 'tree-frame')
+assert.equal(removedFrameResult.removed?.kind, 'frame')
+assert.deepEqual(
+  allFormElements(removedFrameResult.layout).map((element) => element.id),
+  ['tree-root']
+)
+assert.equal(removeFormElement(framedLayout, 'missing').layout, framedLayout)
+
+const reorderedFrameChild = reorderFormElement(framedLayout, 'tree-child-input', 'forward')
+const reorderedFrame = reorderedFrameChild.elements[0]
+assert.ok(reorderedFrame.kind === 'frame')
+assert.deepEqual(
+  reorderedFrame.children.map((child) => child.id),
+  ['tree-child-label', 'tree-child-input']
+)
+assert.deepEqual(
+  reorderedFrameChild.elements.map((element) => element.id),
+  ['tree-frame', 'tree-root']
+)
+const reorderedRootFrame = reorderFormElement(framedLayout, 'tree-frame', 'forward')
+assert.deepEqual(
+  reorderedRootFrame.elements.map((element) => element.id),
+  ['tree-root', 'tree-frame']
+)
+const reorderedRootFrameItem = reorderedRootFrame.elements[1]
+assert.ok(reorderedRootFrameItem.kind === 'frame')
+assert.deepEqual(
+  reorderedRootFrameItem.children.map((child) => child.id),
+  ['tree-child-input', 'tree-child-label']
+)
+
+const clampedChildLayout = setFormElementPosition(
+  framedLayout,
+  'tree-child-input',
+  'tree-frame',
+  100,
+  100
+)
+const clampedChildLocation = findFormElementLocation(clampedChildLayout, 'tree-child-input')
+assert.ok(clampedChildLocation)
+assert.equal(clampedChildLocation.element.x, 15)
+assert.equal(clampedChildLocation.element.y, 32)
+assert.equal(clampedChildLocation.parentId, 'tree-frame')
+assert.equal(setFormElementPosition(framedLayout, 'tree-frame', null, 10, 20), framedLayout)
+const movedChildToPage = setFormElementPosition(framedLayout, 'tree-child-input', null, 5, 6)
+const movedChildToPageLocation = findFormElementLocation(movedChildToPage, 'tree-child-input')
+assert.ok(movedChildToPageLocation)
+assert.equal(movedChildToPageLocation.parentId, null)
+assert.equal(movedChildToPageLocation.element.x, 5)
+assert.equal(movedChildToPageLocation.element.y, 6)
+
+const reparentedChildToPage = reparentFormElement(framedLayout, 'tree-child-input', null)
+const reparentedChildToPageLocation = findFormElementLocation(
+  reparentedChildToPage,
+  'tree-child-input'
+)
+assert.ok(reparentedChildToPageLocation)
+assert.equal(reparentedChildToPageLocation.parentId, null)
+assert.equal(reparentedChildToPageLocation.element.x, 12)
+assert.equal(reparentedChildToPageLocation.element.y, 23)
+assert.deepEqual(reparentFormElement(framedLayout, 'tree-child-input', null), reparentedChildToPage)
+
+const reparentedRootToFrame = reparentFormElement(framedLayout, 'tree-root', 'tree-frame')
+const reparentedRootToFrameLocation = findFormElementLocation(reparentedRootToFrame, 'tree-root')
+assert.ok(reparentedRootToFrameLocation)
+assert.equal(reparentedRootToFrameLocation.parentId, 'tree-frame')
+assert.equal(reparentedRootToFrameLocation.element.x, 30)
+assert.equal(reparentedRootToFrameLocation.element.y, 0)
+
+const twoFramesLayout = normalizeFormLayout({
+  version: FORM_LAYOUT_VERSION,
+  page: { width: 100, height: 120 },
+  elements: [
+    {
+      id: 'first-frame',
+      kind: 'frame',
+      x: 0,
+      y: 0,
+      w: 40,
+      h: 40,
+      props: { label: 'First' },
+      children: []
+    },
+    {
+      id: 'second-frame',
+      kind: 'frame',
+      x: 50,
+      y: 0,
+      w: 40,
+      h: 40,
+      props: { label: 'Second' },
+      children: [
+        {
+          id: 'second-frame-child',
+          kind: 'label',
+          x: 1,
+          y: 1,
+          w: 10,
+          h: 4,
+          props: { text: 'Child' }
+        }
+      ]
+    }
+  ]
+})
+assert.equal(
+  setFormElementPosition(twoFramesLayout, 'first-frame', 'second-frame', 0, 0),
+  twoFramesLayout
+)
+assert.equal(
+  reorderFormElementRelative(twoFramesLayout, 'first-frame', 'second-frame-child', true),
+  twoFramesLayout
+)
+assert.equal(reparentFormElement(twoFramesLayout, 'first-frame', 'second-frame'), twoFramesLayout)
+
+const reorderedRelativeOut = reorderFormElementRelative(
+  framedLayout,
+  'tree-child-input',
+  'tree-root',
+  true
+)
+assert.deepEqual(
+  reorderedRelativeOut.elements.map((element) => element.id),
+  ['tree-frame', 'tree-child-input', 'tree-root']
+)
+const movedOutLocation = findFormElementLocation(reorderedRelativeOut, 'tree-child-input')
+assert.ok(movedOutLocation)
+assert.equal(movedOutLocation.parentId, null)
+assert.equal(movedOutLocation.element.x, 12)
+assert.equal(movedOutLocation.element.y, 23)
+
+const reorderedRelativeIn = reorderFormElementRelative(
+  framedLayout,
+  'tree-root',
+  'tree-child-input',
+  true
+)
+const movedInLocation = findFormElementLocation(reorderedRelativeIn, 'tree-root')
+assert.ok(movedInLocation)
+assert.equal(movedInLocation.parentId, 'tree-frame')
+assert.equal(movedInLocation.index, 0)
+assert.equal(movedInLocation.element.x, 30)
+assert.equal(movedInLocation.element.y, 0)
+
+const duplicateFrameSource = normalizeFormLayout({
+  version: FORM_LAYOUT_VERSION,
+  page: { width: 100, height: 120 },
+  elements: [
+    {
+      id: 'dup-frame',
+      kind: 'frame',
+      x: 10,
+      y: 10,
+      w: 50,
+      h: 40,
+      props: { label: 'Group' },
+      children: [
+        {
+          id: 'dup-frame-input',
+          kind: 'input',
+          x: 2,
+          y: 2,
+          w: 35,
+          h: 8,
+          props: { column: 'email', label: 'email' }
+        },
+        {
+          id: 'dup-frame-label',
+          kind: 'label',
+          x: 1,
+          y: 20,
+          w: 25,
+          h: 4,
+          props: { text: 'Static' }
+        }
+      ]
+    }
+  ]
+})
+let duplicatedChildSeq = 0
+const duplicatedFrame = duplicateFormElement(
+  duplicateFrameSource,
+  'dup-frame',
+  'dup-frame-2',
+  () => `dup-child-${++duplicatedChildSeq}`
+)
+assert.ok(duplicatedFrame)
+assert.deepEqual(
+  duplicatedFrame.layout.elements.map((element) => element.id),
+  ['dup-frame', 'dup-frame-2']
+)
+assert.equal(duplicatedFrame.element.x, 11)
+assert.equal(duplicatedFrame.element.y, 11)
+assert.ok(duplicatedFrame.element.kind === 'frame')
+assert.deepEqual(
+  duplicatedFrame.element.children.map((child) => child.id),
+  ['dup-child-1', 'dup-child-2']
+)
+const duplicatedChildInput = duplicatedFrame.element.children[0]
+assert.equal(duplicatedChildInput.kind === 'input' ? duplicatedChildInput.props.column : 'x', null)
+assert.equal(duplicatedChildInput.kind === 'input' ? duplicatedChildInput.props.label : 'x', '')
+const duplicateSourceFrame = duplicateFrameSource.elements[0]
+assert.ok(duplicateSourceFrame.kind === 'frame')
+assert.equal(duplicateSourceFrame.children[0].id, 'dup-frame-input')
+
+const validFramedLayout = normalizeFormLayout({
+  version: FORM_LAYOUT_VERSION,
+  page: { width: 100, height: 120 },
+  elements: [
+    {
+      id: 'valid-frame',
+      kind: 'frame',
+      x: 10,
+      y: 10,
+      w: 50,
+      h: 40,
+      props: { label: 'Contact' },
+      children: [
+        {
+          id: 'framed-email',
+          kind: 'input',
+          x: 0,
+          y: 0,
+          w: 35,
+          h: 8,
+          props: { column: 'email', label: 'Email' }
+        }
+      ]
+    }
+  ]
+})
+const validFramedValidation = validateDatabaseForm(
+  { object: 'people', layout: validFramedLayout },
+  validationTable
+)
+assert.equal(validFramedValidation.errors.length, 0)
+
+const outOfFrameLayout = normalizeFormLayout({
+  version: FORM_LAYOUT_VERSION,
+  page: { width: 100, height: 120 },
+  elements: [
+    {
+      id: 'valid-frame',
+      kind: 'frame',
+      x: 10,
+      y: 10,
+      w: 50,
+      h: 40,
+      props: { label: 'Contact' },
+      children: [
+        {
+          id: 'framed-email',
+          kind: 'input',
+          x: 20,
+          y: 0,
+          w: 35,
+          h: 8,
+          props: { column: 'email', label: 'Email' }
+        }
+      ]
+    }
+  ]
+})
+const outOfFrameValidation = validateDatabaseForm(
+  { object: 'people', layout: outOfFrameLayout },
+  validationTable
+)
+assert.ok(
+  outOfFrameValidation.errors.some((issue) => /must fit inside its frame/.test(issue.message))
+)
+
+const duplicateFramedColumnLayout = normalizeFormLayout({
+  version: FORM_LAYOUT_VERSION,
+  page: { width: 100, height: 120 },
+  elements: [
+    {
+      id: 'framed-email-root',
+      kind: 'input',
+      x: 0,
+      y: 60,
+      w: 35,
+      h: 8,
+      props: { column: 'email', label: 'Root Email' }
+    },
+    {
+      id: 'valid-frame',
+      kind: 'frame',
+      x: 10,
+      y: 10,
+      w: 50,
+      h: 40,
+      props: { label: 'Contact' },
+      children: [
+        {
+          id: 'framed-email-child',
+          kind: 'input',
+          x: 0,
+          y: 0,
+          w: 35,
+          h: 8,
+          props: { column: 'email', label: 'Child Email' }
+        }
+      ]
+    }
+  ]
+})
+const duplicateFramedColumnValidation = validateDatabaseForm(
+  { object: 'people', layout: duplicateFramedColumnLayout },
+  validationTable
+)
+assert.ok(
+  duplicateFramedColumnValidation.errors.some((issue) =>
+    /more than one control/.test(issue.message)
+  )
+)
+
+const framedMissingBinding = normalizeFormLayout({
+  version: FORM_LAYOUT_VERSION,
+  page: { width: 100, height: 120 },
+  elements: [
+    {
+      id: 'missing-bind-frame',
+      kind: 'frame',
+      x: 10,
+      y: 10,
+      w: 50,
+      h: 40,
+      props: { label: 'Contact' },
+      children: [
+        {
+          id: 'missing-bind-child',
+          kind: 'input',
+          x: 0,
+          y: 0,
+          w: 35,
+          h: 8,
+          props: { column: null, label: 'Unbound' }
+        }
+      ]
+    }
+  ]
+})
+assert.ok(
+  validateDatabaseForm(
+    { object: 'people', layout: framedMissingBinding },
+    validationTable
+  ).errors.some((issue) => /must be bound to a column/.test(issue.message))
+)
+
+const framedOptionsLayout = normalizeFormLayout({
+  version: FORM_LAYOUT_VERSION,
+  page: { width: 100, height: 120 },
+  elements: [
+    {
+      id: 'framed-source',
+      kind: 'input',
+      x: 0,
+      y: 0,
+      w: 35,
+      h: 8,
+      props: { column: 'name', label: 'Name' }
+    },
+    {
+      id: 'framed-options-frame',
+      kind: 'frame',
+      x: 5,
+      y: 15,
+      w: 80,
+      h: 60,
+      props: { label: 'Options' },
+      children: [
+        {
+          id: 'framed-options-dropdown',
+          kind: 'dropdown',
+          x: 0,
+          y: 0,
+          w: 35,
+          h: 8,
+          props: {
+            column: 'email',
+            label: 'Email options',
+            options: {
+              kind: 'sql',
+              sql: 'SELECT name FROM people WHERE name = :source',
+              params: [{ name: 'source', column: 'name' }]
+            }
+          }
+        }
+      ]
+    }
+  ]
+})
+const framedOptionTargets = formOptionQueryTargets(framedOptionsLayout)
+assert.deepEqual(
+  framedOptionTargets.map((target) => target.elementId),
+  ['framed-options-dropdown']
+)
+assert.deepEqual(framedOptionTargets[0].params, [{ name: 'source', column: 'name' }])
+const framedDependencyGraph = buildFormDependencyGraph(framedOptionsLayout)
+assert.deepEqual(framedDependencyGraph.direct.name, ['email'])
+assert.deepEqual(formDownstreamTargets(framedDependencyGraph, 'name'), ['email'])
+const framedOptionsValidation = validateDatabaseForm(
+  { object: 'people', layout: framedOptionsLayout },
+  validationTable
+)
+assert.equal(framedOptionsValidation.errors.length, 0)
+
+const framedTabLayout = normalizeFormLayout({
+  version: FORM_LAYOUT_VERSION,
+  page: { width: 100, height: 120 },
+  elements: [
+    {
+      id: 'tab-frame',
+      kind: 'frame',
+      x: 10,
+      y: 10,
+      w: 50,
+      h: 30,
+      props: { label: 'Tab' },
+      children: [
+        {
+          id: 'tab-frame-child',
+          kind: 'input',
+          x: 0,
+          y: 0,
+          w: 35,
+          h: 8,
+          props: { column: 'name', label: 'Child' }
+        }
+      ]
+    },
+    {
+      id: 'tab-root-input',
+      kind: 'input',
+      x: 2,
+      y: 10,
+      w: 35,
+      h: 8,
+      props: { column: 'email', label: 'Root' }
+    }
+  ]
+})
+assert.deepEqual(
+  formTabOrder(framedTabLayout).map((element) => element.id),
+  ['tab-root-input', 'tab-frame-child']
+)
+
 // ---- authorizer ----
 
 {
@@ -2961,8 +3598,24 @@ try {
       ...createEmptyFormLayout(),
       elements: [
         {
-          ...inputElement,
-          props: { ...inputElement.props, column: 'name', label: 'Full name' }
+          id: 'person-frame',
+          kind: 'frame',
+          x: 0,
+          y: 0,
+          w: 60,
+          h: 30,
+          props: { label: 'Person', fill: 'blue-light', border: 'slate-dark' },
+          children: [
+            {
+              id: 'person-name',
+              kind: 'input',
+              x: 2,
+              y: 2,
+              w: 35,
+              h: 8,
+              props: { column: 'name', label: 'Full name' }
+            }
+          ]
         }
       ]
     }
@@ -2998,9 +3651,15 @@ try {
   assert.equal(tables[0].columns[1].type, 'text')
   const savedQueries = dbInfo.savedQueries as Array<{ name: string }>
   assert.equal(savedQueries[0].name, 'Adults')
-  const forms = dbInfo.forms as Array<{ name: string; object: string }>
+  const forms = dbInfo.forms as Array<{
+    name: string
+    object: string
+    elements: Array<{ kind: string; children?: Array<{ kind: string }> }>
+  }>
   assert.equal(forms[0].name, 'Person Form')
   assert.equal(forms[0].object, 'people')
+  assert.equal(forms[0].elements[0].kind, 'frame')
+  assert.equal(forms[0].elements[0].children?.[0].kind, 'input')
 
   res = await run('database_schema', { database: 'missing' })
   assert.equal(res.ok, false)

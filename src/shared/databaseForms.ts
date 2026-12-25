@@ -215,6 +215,7 @@ export interface FormSeparatorElement extends FormElementBase {
 export interface FormFrameElement extends FormElementBase {
   kind: 'frame'
   props: FormFrameProps
+  children: FormContainedElement[]
 }
 
 export interface FormButtonElement extends FormElementBase {
@@ -232,12 +233,14 @@ export type FormBindingElement =
 
 export type FormOptionElement = FormDropdownElement | FormSegmentElement
 
-export type FormElement =
-  | FormLabelElement
-  | FormBindingElement
-  | FormButtonElement
-  | FormSeparatorElement
-  | FormFrameElement
+export type FormContainedElement =
+  FormLabelElement | FormBindingElement | FormButtonElement | FormSeparatorElement
+
+export type FormElement = FormContainedElement | FormFrameElement
+
+export function isFormContainerKind(kind: FormElementKind): boolean {
+  return kind === 'frame'
+}
 
 export interface FormPage {
   width: number
@@ -479,40 +482,393 @@ export function createFormElement(
   if (kind === 'segment') return { ...base, kind, props: defaultOptionProps() }
   if (kind === 'calendar') return { ...base, kind, props: defaultCalendarProps() }
   if (kind === 'separator') return { ...base, kind, props: defaultSeparatorProps() }
-  if (kind === 'frame') return { ...base, kind, props: defaultFrameProps() }
+  if (kind === 'frame') {
+    return { ...base, kind, props: defaultFrameProps(), children: [] }
+  }
   return { ...base, kind, props: defaultButtonProps() }
 }
 
+export interface FormElementLocation {
+  element: FormElement
+  parent: FormFrameElement | null
+  parentId: string | null
+  index: number
+  absoluteX: number
+  absoluteY: number
+}
+
+export function formElementLocations(layout: FormLayout): FormElementLocation[] {
+  const out: FormElementLocation[] = []
+  function addElements(
+    elements: FormElement[],
+    parent: FormFrameElement | null,
+    offsetX: number,
+    offsetY: number
+  ): void {
+    elements.forEach((element, index) => {
+      const absoluteX = offsetX + element.x
+      const absoluteY = offsetY + element.y
+      out.push({
+        element,
+        parent,
+        parentId: parent?.id ?? null,
+        index,
+        absoluteX,
+        absoluteY
+      })
+      if (element.kind === 'frame') {
+        addElements(element.children, element, absoluteX, absoluteY)
+      }
+    })
+  }
+  addElements(layout.elements, null, 0, 0)
+  return out
+}
+
+export function allFormElements(layout: FormLayout): FormElement[] {
+  return formElementLocations(layout).map((location) => location.element)
+}
+
+export function findFormElementLocation(
+  layout: FormLayout,
+  elementId: string
+): FormElementLocation | null {
+  return formElementLocations(layout).find((location) => location.element.id === elementId) ?? null
+}
+
+export function updateFormElement(
+  layout: FormLayout,
+  elementId: string,
+  updater: (element: FormElement) => FormElement
+): FormLayout {
+  let changed = false
+  function updateChildren(children: FormContainedElement[]): FormContainedElement[] {
+    let listChanged = false
+    const next = children.map((element) => {
+      if (element.id !== elementId) return element
+      const updated = updater(element)
+      if (updated === element) return element
+      listChanged = true
+      changed = true
+      return updated as FormContainedElement
+    })
+    return listChanged ? next : children
+  }
+  const elements = layout.elements.map((element) => {
+    if (element.id === elementId) {
+      const updated = updater(element)
+      if (updated === element) return element
+      changed = true
+      return updated
+    }
+    if (element.kind === 'frame' && element.children.length > 0) {
+      const children = updateChildren(element.children)
+      if (children !== element.children) return { ...element, children }
+    }
+    return element
+  })
+  return changed ? { ...layout, elements } : layout
+}
+
+export function removeFormElement(
+  layout: FormLayout,
+  elementId: string
+): { layout: FormLayout; removed: FormElement | null } {
+  let removed: FormElement | null = null
+  const elements: FormElement[] = []
+  for (const element of layout.elements) {
+    if (element.id === elementId) {
+      removed = element
+      continue
+    }
+    if (element.kind === 'frame' && element.children.length > 0 && !removed) {
+      const children = element.children.filter((child) => {
+        if (child.id === elementId) {
+          removed = child
+          return false
+        }
+        return true
+      })
+      elements.push(children === element.children ? element : { ...element, children })
+      continue
+    }
+    elements.push(element)
+  }
+  if (!removed) return { layout, removed: null }
+  return { layout: { ...layout, elements }, removed }
+}
+
+function replaceFormElementList(
+  layout: FormLayout,
+  parentId: string | null,
+  nextList: FormElement[]
+): FormLayout {
+  if (parentId === null) return { ...layout, elements: nextList }
+  return updateFormElement(layout, parentId, (element) =>
+    element.kind === 'frame'
+      ? { ...element, children: nextList as FormContainedElement[] }
+      : element
+  )
+}
+
+export function insertFormElement(
+  layout: FormLayout,
+  parentId: string | null,
+  element: FormElement,
+  index?: number
+): FormLayout {
+  if (parentId !== null) {
+    if (element.kind === 'frame') return layout
+    const parentLocation = findFormElementLocation(layout, parentId)
+    if (!parentLocation || parentLocation.element.kind !== 'frame') return layout
+    const children = [...parentLocation.element.children]
+    const at = Math.max(0, Math.min(index ?? children.length, children.length))
+    children.splice(at, 0, element as FormContainedElement)
+    return updateFormElement(layout, parentId, (current) =>
+      current.kind === 'frame' ? { ...current, children } : current
+    )
+  }
+  const elements = [...layout.elements]
+  const at = Math.max(0, Math.min(index ?? elements.length, elements.length))
+  elements.splice(at, 0, element)
+  return { ...layout, elements }
+}
+
+export function moveFormElement(
+  layout: FormLayout,
+  elementId: string,
+  parentId: string | null,
+  index?: number
+): FormLayout {
+  const location = findFormElementLocation(layout, elementId)
+  if (!location) return layout
+  if (location.element.kind === 'frame' && parentId !== null) return layout
+  if (parentId === elementId) return layout
+  if (parentId !== null) {
+    const parentLocation = findFormElementLocation(layout, parentId)
+    if (!parentLocation || parentLocation.element.kind !== 'frame') return layout
+  }
+  const removed = removeFormElement(layout, elementId)
+  if (!removed.removed) return layout
+  return insertFormElement(removed.layout, parentId, removed.removed, index)
+}
+
+export function reorderFormElement(
+  layout: FormLayout,
+  elementId: string,
+  move: 'front' | 'forward' | 'backward' | 'back'
+): FormLayout {
+  const location = findFormElementLocation(layout, elementId)
+  if (!location) return layout
+  const siblings: FormElement[] = location.parent ? location.parent.children : layout.elements
+  const index = location.index
+  const last = siblings.length - 1
+  const target =
+    move === 'front'
+      ? last
+      : move === 'back'
+        ? 0
+        : move === 'forward'
+          ? Math.min(last, index + 1)
+          : Math.max(0, index - 1)
+  if (target === index) return layout
+  const reordered = [...siblings]
+  const [item] = reordered.splice(index, 1)
+  reordered.splice(target, 0, item)
+  return replaceFormElementList(layout, location.parentId, reordered)
+}
+
+function formParentBounds(
+  layout: FormLayout,
+  parentId: string | null
+): { x: number; y: number; w: number; h: number } | null {
+  if (parentId === null) {
+    return { x: 0, y: 0, w: layout.page.width, h: layout.page.height }
+  }
+  const parentLocation = findFormElementLocation(layout, parentId)
+  if (!parentLocation || parentLocation.element.kind !== 'frame') return null
+  return {
+    x: parentLocation.absoluteX,
+    y: parentLocation.absoluteY,
+    w: parentLocation.element.w,
+    h: parentLocation.element.h
+  }
+}
+
+function clampFormElementPosition(
+  bounds: { w: number; h: number },
+  element: FormElement,
+  x: number,
+  y: number
+): { x: number; y: number } {
+  return {
+    x: Math.max(0, Math.min(Math.round(x), Math.max(0, bounds.w - element.w))),
+    y: Math.max(0, Math.min(Math.round(y), Math.max(0, bounds.h - element.h)))
+  }
+}
+
+export function setFormElementPosition(
+  layout: FormLayout,
+  elementId: string,
+  parentId: string | null,
+  x: number,
+  y: number
+): FormLayout {
+  const location = findFormElementLocation(layout, elementId)
+  if (!location) return layout
+  if (location.element.kind === 'frame' && parentId !== null) return layout
+  if (parentId === elementId) return layout
+  const bounds = formParentBounds(layout, parentId)
+  if (!bounds) return layout
+  const next = clampFormElementPosition(bounds, location.element, x, y)
+  if (location.parentId === parentId) {
+    if (next.x === location.element.x && next.y === location.element.y) return layout
+    return updateFormElement(layout, elementId, (element) => ({
+      ...element,
+      x: next.x,
+      y: next.y
+    }))
+  }
+  const moved: FormElement = { ...location.element, x: next.x, y: next.y }
+  const removed = removeFormElement(layout, elementId)
+  if (!removed.removed) return layout
+  return insertFormElement(removed.layout, parentId, moved)
+}
+
+export function reparentFormElement(
+  layout: FormLayout,
+  elementId: string,
+  parentId: string | null
+): FormLayout {
+  const location = findFormElementLocation(layout, elementId)
+  if (!location) return layout
+  if (location.parentId === parentId) return layout
+  if (location.element.kind === 'frame' && parentId !== null) return layout
+  const bounds = formParentBounds(layout, parentId)
+  if (!bounds) return layout
+  return setFormElementPosition(
+    layout,
+    elementId,
+    parentId,
+    location.absoluteX - bounds.x,
+    location.absoluteY - bounds.y
+  )
+}
+
+export function reorderFormElementRelative(
+  layout: FormLayout,
+  dragId: string,
+  targetId: string,
+  before: boolean
+): FormLayout {
+  if (dragId === targetId) return layout
+  const dragLocation = findFormElementLocation(layout, dragId)
+  const targetLocation = findFormElementLocation(layout, targetId)
+  if (!dragLocation || !targetLocation) return layout
+  if (dragLocation.element.kind === 'frame' && targetLocation.parentId !== null) return layout
+  const bounds = formParentBounds(layout, targetLocation.parentId)
+  if (!bounds) return layout
+  let moved = dragLocation.element
+  if (dragLocation.parentId !== targetLocation.parentId) {
+    const next = clampFormElementPosition(
+      bounds,
+      dragLocation.element,
+      dragLocation.absoluteX - bounds.x,
+      dragLocation.absoluteY - bounds.y
+    )
+    moved = { ...dragLocation.element, x: next.x, y: next.y }
+  }
+  const removed = removeFormElement(layout, dragId)
+  if (!removed.removed) return layout
+  const targetAfterRemoval = findFormElementLocation(removed.layout, targetId)
+  if (!targetAfterRemoval) return layout
+  const insertIndex = before ? targetAfterRemoval.index : targetAfterRemoval.index + 1
+  return insertFormElement(removed.layout, targetAfterRemoval.parentId, moved, insertIndex)
+}
+
+function clearDuplicatedEditable(
+  element: FormElement,
+  id: string,
+  x: number,
+  y: number,
+  nextChildId: () => string
+): FormElement {
+  if (isEditableElement(element)) {
+    return {
+      ...element,
+      id,
+      x,
+      y,
+      props: {
+        ...element.props,
+        column: null,
+        label: element.props.label === element.props.column ? '' : element.props.label
+      }
+    } as FormElement
+  }
+  if (element.kind === 'frame') {
+    return {
+      ...element,
+      id,
+      x,
+      y,
+      children: element.children.map((child) => {
+        const childId = nextChildId()
+        if (isEditableElement(child)) {
+          return {
+            ...child,
+            id: childId,
+            props: {
+              ...child.props,
+              column: null,
+              label: child.props.label === child.props.column ? '' : child.props.label
+            }
+          } as FormContainedElement
+        }
+        return { ...child, id: childId }
+      })
+    }
+  }
+  return { ...element, id, x, y }
+}
+
 /**
- * Copies an element one cell down/right (clamped to the page).
+ * Copies an element one cell down/right within its parent (clamped to bounds).
  * Editable controls never keep their column binding; a label that only repeated
  * the old column name is cleared so the duplicate does not look pre-bound.
+ * Duplicating a frame duplicates its children with fresh ids.
  */
 export function duplicateFormElement(
   layout: FormLayout,
   elementId: string,
-  newId: string
+  newId: string,
+  newChildId?: () => string
 ): { layout: FormLayout; element: FormElement } | null {
-  const source = layout.elements.find((element) => element.id === elementId)
-  if (!source) return null
-  const copy = JSON.parse(JSON.stringify(source)) as FormElement
-  const x = Math.max(0, Math.min(copy.x + 1, layout.page.width - copy.w))
-  const y = Math.max(0, Math.min(copy.y + 1, layout.page.height - copy.h))
-  const element: FormElement = isEditableElement(copy)
-    ? ({
-        ...copy,
-        id: newId,
-        x,
-        y,
-        props: {
-          ...copy.props,
-          column: null,
-          label: copy.props.label === copy.props.column ? '' : copy.props.label
-        }
-      } as FormElement)
-    : { ...copy, id: newId, x, y }
+  const location = findFormElementLocation(layout, elementId)
+  if (!location) return null
+  const source = JSON.parse(JSON.stringify(location.element)) as FormElement
+  const boundsWidth = location.parent ? location.parent.w : layout.page.width
+  const boundsHeight = location.parent ? location.parent.h : layout.page.height
+  const x = Math.max(0, Math.min(source.x + 1, boundsWidth - source.w))
+  const y = Math.max(0, Math.min(source.y + 1, boundsHeight - source.h))
+  const usedIds = new Set(allFormElements(layout).map((element) => element.id))
+  usedIds.add(newId)
+  let fallbackIndex = 2
+  const nextChildId = (): string => {
+    if (newChildId) {
+      let candidate = newChildId()
+      while (usedIds.has(candidate)) candidate = newChildId()
+      usedIds.add(candidate)
+      return candidate
+    }
+    let candidate = `${newId}-${fallbackIndex++}`
+    while (usedIds.has(candidate)) candidate = `${newId}-${fallbackIndex++}`
+    usedIds.add(candidate)
+    return candidate
+  }
+  const element = clearDuplicatedEditable(source, newId, x, y, nextChildId)
   return {
-    layout: { ...layout, elements: [...layout.elements, element] },
+    layout: insertFormElement(layout, location.parentId, element),
     element
   }
 }
@@ -811,6 +1167,83 @@ function normalizeFrameProps(raw: unknown): FormFrameProps {
   }
 }
 
+function normalizeFormElement(
+  rawElement: unknown,
+  seen: Set<string>,
+  allowContainer: boolean
+): FormElement {
+  const element = asRecord(rawElement)
+  if (!element) throw new Error('Form element is invalid.')
+  const id = normalizeText(element.id, 120).trim()
+  if (!id) throw new Error('Form element id is required.')
+  if (seen.has(id)) throw new Error(`Duplicate form element id: ${id}`)
+  seen.add(id)
+  const kind = String(element.kind ?? '')
+  const rawProps = asRecord(element.props) ?? {}
+  const fixedHeight = isFormElementKind(kind) ? formElementFixedHeight(kind, rawProps) : null
+  const fixedWidth = isFormElementKind(kind) ? formElementFixedWidth(kind, rawProps) : null
+  const rawWidth = normalizeCell(element.w, 'Element width')
+  const rawHeight = normalizeCell(element.h, 'Element height')
+  const geometry = {
+    id,
+    x: normalizeCell(element.x, 'Element X'),
+    y: normalizeCell(element.y, 'Element Y'),
+    w: fixedWidth ?? rawWidth,
+    h: fixedHeight ?? rawHeight
+  }
+  if (geometry.w < 1 || geometry.h < 1) throw new Error('Element size must be positive.')
+  if (kind === 'label') {
+    return { ...geometry, kind: 'label', props: normalizeLabelProps(element.props) }
+  }
+  if (kind === 'input') {
+    return { ...geometry, kind: 'input', props: normalizeInputProps(element.props) }
+  }
+  if (kind === 'textarea') {
+    return { ...geometry, kind: 'textarea', props: normalizeTextareaProps(element.props) }
+  }
+  if (kind === 'checkbox') {
+    return { ...geometry, kind: 'checkbox', props: normalizeCheckboxProps(element.props) }
+  }
+  if (kind === 'dropdown') {
+    return { ...geometry, kind: 'dropdown', props: normalizeOptionProps(element.props) }
+  }
+  if (kind === 'segment') {
+    return { ...geometry, kind: 'segment', props: normalizeOptionProps(element.props) }
+  }
+  if (kind === 'calendar') {
+    return {
+      ...geometry,
+      kind: 'calendar',
+      props: normalizeFieldBase(element.props) as FormCalendarProps
+    }
+  }
+  if (kind === 'separator') {
+    return { ...geometry, kind: 'separator', props: normalizeSeparatorProps(element.props) }
+  }
+  if (kind === 'frame') {
+    if (!allowContainer) throw new Error('Frames cannot be nested.')
+    if (element.children !== undefined && !Array.isArray(element.children)) {
+      throw new Error('Form frame children must be a list.')
+    }
+    const rawChildren = Array.isArray(element.children) ? element.children : []
+    const children = rawChildren.map((rawChild) => {
+      const child = normalizeFormElement(rawChild, seen, false)
+      if (child.kind === 'frame') throw new Error('Frames cannot be nested.')
+      return child as FormContainedElement
+    })
+    return {
+      ...geometry,
+      kind: 'frame',
+      props: normalizeFrameProps(element.props),
+      children
+    }
+  }
+  if (kind === 'button') {
+    return { ...geometry, kind: 'button', props: normalizeButtonProps(element.props) }
+  }
+  throw new Error(`Unsupported form element: ${kind || '(empty)'}`)
+}
+
 export function normalizeFormLayout(raw: unknown): FormLayout {
   const record = asRecord(raw)
   if (!record) throw new Error('Form layout is missing or invalid.')
@@ -828,60 +1261,7 @@ export function normalizeFormLayout(raw: unknown): FormLayout {
   }
   if (!Array.isArray(record.elements)) throw new Error('Form elements must be a list.')
   const seen = new Set<string>()
-  const elements: FormElement[] = []
-  for (const rawElement of record.elements) {
-    const element = asRecord(rawElement)
-    if (!element) throw new Error('Form element is invalid.')
-    const id = normalizeText(element.id, 120).trim()
-    if (!id) throw new Error('Form element id is required.')
-    if (seen.has(id)) throw new Error(`Duplicate form element id: ${id}`)
-    seen.add(id)
-    const kind = String(element.kind ?? '')
-    const rawProps = asRecord(element.props) ?? {}
-    const fixedHeight = isFormElementKind(kind) ? formElementFixedHeight(kind, rawProps) : null
-    const fixedWidth = isFormElementKind(kind) ? formElementFixedWidth(kind, rawProps) : null
-    const rawWidth = normalizeCell(element.w, 'Element width')
-    const rawHeight = normalizeCell(element.h, 'Element height')
-    const geometry = {
-      id,
-      x: normalizeCell(element.x, 'Element X'),
-      y: normalizeCell(element.y, 'Element Y'),
-      w: fixedWidth ?? rawWidth,
-      h: fixedHeight ?? rawHeight
-    }
-    if (geometry.w < 1 || geometry.h < 1) throw new Error('Element size must be positive.')
-    if (kind === 'label') {
-      elements.push({ ...geometry, kind: 'label', props: normalizeLabelProps(element.props) })
-    } else if (kind === 'input') {
-      elements.push({ ...geometry, kind: 'input', props: normalizeInputProps(element.props) })
-    } else if (kind === 'textarea') {
-      elements.push({ ...geometry, kind: 'textarea', props: normalizeTextareaProps(element.props) })
-    } else if (kind === 'checkbox') {
-      elements.push({ ...geometry, kind: 'checkbox', props: normalizeCheckboxProps(element.props) })
-    } else if (kind === 'dropdown') {
-      elements.push({ ...geometry, kind: 'dropdown', props: normalizeOptionProps(element.props) })
-    } else if (kind === 'segment') {
-      elements.push({ ...geometry, kind: 'segment', props: normalizeOptionProps(element.props) })
-    } else if (kind === 'calendar') {
-      elements.push({
-        ...geometry,
-        kind: 'calendar',
-        props: normalizeFieldBase(element.props) as FormCalendarProps
-      })
-    } else if (kind === 'separator') {
-      elements.push({
-        ...geometry,
-        kind: 'separator',
-        props: normalizeSeparatorProps(element.props)
-      })
-    } else if (kind === 'frame') {
-      elements.push({ ...geometry, kind: 'frame', props: normalizeFrameProps(element.props) })
-    } else if (kind === 'button') {
-      elements.push({ ...geometry, kind: 'button', props: normalizeButtonProps(element.props) })
-    } else {
-      throw new Error(`Unsupported form element: ${kind || '(empty)'}`)
-    }
-  }
+  const elements = record.elements.map((rawElement) => normalizeFormElement(rawElement, seen, true))
   return { version: FORM_LAYOUT_VERSION, page, elements }
 }
 
@@ -1192,7 +1572,7 @@ export interface FormOptionQueryTarget {
 
 export function formOptionQueryTargets(layout: FormLayout): FormOptionQueryTarget[] {
   const out: FormOptionQueryTarget[] = []
-  for (const element of layout.elements) {
+  for (const element of allFormElements(layout)) {
     if (!isOptionElement(element)) continue
     if (element.props.options.kind !== 'sql') continue
     const column = element.props.column
@@ -1256,13 +1636,20 @@ export function buildFormDependencyGraph(layout: FormLayout): FormDependencyGrap
   return { direct, order, sourcesByTarget }
 }
 
-/** Focus/Tab order in Use: visual top-to-bottom, then left-to-right. */
+/** Focus/Tab order in Use: visual top-to-bottom, then left-to-right (page coordinates). */
 export function formTabOrder(layout: FormLayout): FormElement[] {
-  return layout.elements
-    .map((element, index) => ({ element, index }))
-    .filter(({ element }) => isEditableElement(element) || element.kind === 'button')
-    .sort((a, b) => a.element.y - b.element.y || a.element.x - b.element.x || a.index - b.index)
-    .map(({ element }) => element)
+  return formElementLocations(layout)
+    .map((location, order) => ({ location, order }))
+    .filter(
+      ({ location }) => isEditableElement(location.element) || location.element.kind === 'button'
+    )
+    .sort(
+      (a, b) =>
+        a.location.absoluteY - b.location.absoluteY ||
+        a.location.absoluteX - b.location.absoluteX ||
+        a.order - b.order
+    )
+    .map(({ location }) => location.element)
 }
 
 export function formDownstreamTargets(graph: FormDependencyGraph, changedColumn: string): string[] {
@@ -1359,25 +1746,30 @@ export function validateDatabaseForm(
   const columns = table ? new Map(table.columns.map((column) => [column.name, column])) : null
   const editableByColumn = new Map<string, FormBindingElement>()
   const representedColumns = new Set<string>()
-  for (const element of layout.elements) {
+  const locations = formElementLocations(layout)
+  for (const { element } of locations) {
     const bound = elementBoundColumn(element)
     if (bound) representedColumns.add(bound)
   }
 
-  for (const element of layout.elements) {
+  for (const { element, parent } of locations) {
     const name = elementDisplayName(element)
+    const maxX = parent ? parent.w : layout.page.width
+    const maxY = parent ? parent.h : layout.page.height
     if (
       element.x < 0 ||
       element.y < 0 ||
       element.w < 1 ||
       element.h < 1 ||
-      element.x + element.w > layout.page.width ||
-      element.y + element.h > layout.page.height
+      element.x + element.w > maxX ||
+      element.y + element.h > maxY
     ) {
       add({
         severity: 'error',
         elementId: element.id,
-        message: `"${name}" must fit inside the page.`
+        message: parent
+          ? `"${name}" must fit inside its frame.`
+          : `"${name}" must fit inside the page.`
       })
     }
     const fixedHeight = formElementFixedHeight(element.kind, element.props)
@@ -1492,10 +1884,11 @@ export function validateDatabaseForm(
     }
   }
 
+  const allElements = locations.map((location) => location.element)
   const graph = buildFormDependencyGraph(layout)
   for (const cycle of detectFormDependencyCycles(graph)) {
     const targetColumn = cycle.find((column) =>
-      layout.elements.some(
+      allElements.some(
         (element) =>
           isOptionElement(element) &&
           element.props.column === column &&
@@ -1503,7 +1896,7 @@ export function validateDatabaseForm(
       )
     )
     const element = targetColumn
-      ? layout.elements.find(
+      ? allElements.find(
           (item): item is FormOptionElement =>
             isOptionElement(item) &&
             item.props.column === targetColumn &&

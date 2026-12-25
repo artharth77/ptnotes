@@ -13541,6 +13541,42 @@ li.activity-item:hover {
   white-space: nowrap;
 }
 
+.db-fd-element-row.is-child {
+  min-height: 25px;
+  padding-left: 9px;
+  font-size: 11.5px;
+}
+
+.db-fd-element-row-count {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.db-fd-element-children {
+  margin-left: 14px;
+  padding-left: 5px;
+  border-left: 1px solid var(--border);
+}
+
+.db-fd-elements-root-drop {
+  margin-top: 6px;
+  padding: 7px 8px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  color: var(--text-faint);
+  font-size: 11px;
+  text-align: center;
+}
+
+.db-fd-elements-root-drop.is-over {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 .db-fd-props-scroll {
   flex: 1;
   min-height: 0;
@@ -13879,6 +13915,19 @@ li.activity-item:hover {
   outline: 2px solid var(--danger);
 }
 
+.db-fd-el.is-drop-target {
+  outline: 2px dashed var(--accent);
+  outline-offset: 2px;
+}
+
+.db-fd-el.is-drop-target .db-fd-frame-preview {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.db-fd-el-frame > .db-fd-resize-handle {
+  z-index: 4;
+}
+
 .db-fd-resize-handle {
   position: absolute;
   right: -7px;
@@ -14127,6 +14176,12 @@ li.activity-item:hover {
 
 .db-fd-element-row.drop-after {
   box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.db-fd-element-row.drop-into {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+  color: var(--accent);
 }
 
 .db-fd-ghost {
@@ -14753,18 +14808,27 @@ li.activity-item:hover {
   width: 1px;
 }
 
-.db-form-use-el-frame,
 .db-form-use-el-separator {
   pointer-events: none;
 }
 
+.db-form-use-el-frame {
+  pointer-events: none;
+}
+
+.db-form-use-el-frame > .db-form-use-el:not(.db-form-use-el-label):not(.db-form-use-el-separator) {
+  pointer-events: auto;
+}
+
 .db-form-use-frame {
-  position: relative;
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   border: 2px solid transparent;
   border-radius: 4px;
   box-sizing: border-box;
+  pointer-events: none;
 }
 
 .db-form-use-frame-label {

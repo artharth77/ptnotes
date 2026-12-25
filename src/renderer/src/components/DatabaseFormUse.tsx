@@ -19,6 +19,7 @@ import type {
 } from '@shared/database'
 import { defaultValueForEditor, parseBooleanDefaultValue } from '@shared/database'
 import {
+  allFormElements,
   buildFormDependencyGraph,
   buttonDefaultText,
   formDownstreamTargets,
@@ -285,7 +286,7 @@ export function FormUse({
   const fields = useMemo<BindingField[]>(() => {
     const lookup = new Map(table.columns.map((column, index) => [column.name, { column, index }]))
     const out: BindingField[] = []
-    for (const element of layout.elements) {
+    for (const element of allFormElements(layout)) {
       if (!isEditableElement(element)) continue
       const columnName = element.props.column
       if (!columnName) continue
@@ -294,7 +295,7 @@ export function FormUse({
       out.push({ element, col: found.column, index: found.index })
     }
     return out
-  }, [layout.elements, table.columns])
+  }, [layout, table.columns])
 
   const fieldsByColumn = useMemo(() => {
     const map = new Map<string, BindingField>()
@@ -1071,6 +1072,24 @@ export function FormUse({
       width: element.w * 8,
       height: element.h * 8
     }
+    if (element.kind === 'frame') {
+      return (
+        <div key={element.id} className="db-form-use-el db-form-use-el-frame" style={style}>
+          <div
+            className="db-form-use-frame"
+            style={{
+              backgroundColor: formPaletteCssVar(element.props.fill),
+              borderColor: formPaletteCssVar(element.props.border)
+            }}
+          >
+            {element.props.label.trim() && (
+              <span className="db-form-use-frame-label">{element.props.label}</span>
+            )}
+          </div>
+          {element.children.map(renderElement)}
+        </div>
+      )
+    }
     let content: React.JSX.Element | null = null
     if (element.kind === 'label') {
       content = renderLabel(element)
@@ -1078,20 +1097,6 @@ export function FormUse({
       content = renderBindingElement(element)
     } else if (element.kind === 'separator') {
       content = <div className={`db-form-use-separator ${element.props.orientation}`} aria-hidden />
-    } else if (element.kind === 'frame') {
-      content = (
-        <div
-          className="db-form-use-frame"
-          style={{
-            backgroundColor: formPaletteCssVar(element.props.fill),
-            borderColor: formPaletteCssVar(element.props.border)
-          }}
-        >
-          {element.props.label.trim() && (
-            <span className="db-form-use-frame-label">{element.props.label}</span>
-          )}
-        </div>
-      )
     } else {
       const action = element.props.action
       const disabled = buttonDisabled(action)

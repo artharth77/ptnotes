@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -50,8 +51,10 @@ import {
   buttonDefaultText,
   controlSupportsColumn,
   createFormElement,
+  duplicateFormElement,
   elementBoundColumn,
   elementDisplayName,
+  findFormElementLocation,
   FORM_BINDING_CONTROL_KINDS,
   FORM_BUTTON_ACTIONS,
   FORM_CELL_PX,
@@ -62,19 +65,26 @@ import {
   FORM_PALETTE_HUES,
   formElementFixedHeight,
   formElementFixedWidth,
+  formElementLocations,
   formElementMinSize,
   formPaletteCssVar,
   formSqlParamFromValue,
   formStaticOptionsForColumn,
-  duplicateFormElement,
+  insertFormElement,
   isEditableElement,
   isOptionElement,
   isRequiredColumn,
   labelSupportsColumn,
   parseSqlPlaceholders,
   reconcileSqlParams,
+  removeFormElement,
+  reorderFormElement,
+  reorderFormElementRelative,
+  reparentFormElement,
   runtimeOptionsFromQueryResult,
+  setFormElementPosition,
   sqlPlaceholderNameForColumn,
+  updateFormElement,
   type DatabaseForm,
   type FormAlign,
   type FormBindingElement,
@@ -82,6 +92,7 @@ import {
   type FormElement,
   type FormElementKind,
   type FormFieldPropsBase,
+  type FormFrameElement,
   type FormLabelPosition,
   type FormLabelRotation,
   type FormLabelSize,
@@ -226,7 +237,7 @@ function placementFor(
   kind: FormElementKind,
   cellX: number,
   cellY: number,
-  page: FormPage
+  page: { width: number; height: number }
 ): { x: number; y: number; w: number; h: number } {
   const size = FORM_ELEMENT_DEFAULT_SIZE[kind]
   return {
@@ -234,6 +245,72 @@ function placementFor(
     y: clamp(cellY, 0, Math.max(0, page.height - size.h)),
     ...size
   }
+}
+
+function frameAtCell(layout: FormLayout, cellX: number, cellY: number): FormFrameElement | null {
+  for (let index = layout.elements.length - 1; index >= 0; index--) {
+    const element = layout.elements[index]
+    if (
+      element.kind === 'frame' &&
+      cellX >= element.x &&
+      cellX < element.x + element.w &&
+      cellY >= element.y &&
+      cellY < element.y + element.h
+    ) {
+      return element
+    }
+  }
+  return null
+}
+
+function placementTarget(
+  layout: FormLayout,
+  kind: FormElementKind,
+  cellX: number,
+  cellY: number
+): { parentId: string | null; x: number; y: number; bounds: { width: number; height: number } } {
+  if (kind === 'frame') {
+    return {
+      parentId: null,
+      x: cellX,
+      y: cellY,
+      bounds: { width: layout.page.width, height: layout.page.height }
+    }
+  }
+  const frame = frameAtCell(layout, cellX, cellY)
+  if (frame) {
+    return {
+      parentId: frame.id,
+      x: cellX - frame.x,
+      y: cellY - frame.y,
+      bounds: { width: frame.w, height: frame.h }
+    }
+  }
+  return {
+    parentId: null,
+    x: cellX,
+    y: cellY,
+    bounds: { width: layout.page.width, height: layout.page.height }
+  }
+}
+
+function frameMinimumSize(frame: FormFrameElement): { w: number; h: number } {
+  const base = formElementMinSize(frame)
+  let w = base.w
+  let h = base.h
+  for (const child of frame.children) {
+    w = Math.max(w, child.x + child.w)
+    h = Math.max(h, child.y + child.h)
+  }
+  return { w, h }
+}
+
+function boundsForElement(layout: FormLayout, elementId: string): FormPage {
+  const location = findFormElementLocation(layout, elementId)
+  if (location?.parent) {
+    return { width: location.parent.w, height: location.parent.h }
+  }
+  return layout.page
 }
 
 function paletteKindsForColumn(column: DatabaseColumn): FormElementKind[] {
@@ -535,13 +612,20 @@ export function FormDesigner({
   const [saveError, setSaveError] = useState('')
   const [dragGhost, setDragGhost] = useState<{
     kind: FormElementKind
+    parentId: string | null
     x: number
     y: number
     w: number
     h: number
   } | null>(null)
   const [draggingRowId, setDraggingRowId] = useState<string | null>(null)
-  const [dropTarget, setDropTarget] = useState<{ id: string; before: boolean } | null>(null)
+  const [dropTarget, setDropTarget] = useState<{
+    id: string
+    before: boolean
+    into: boolean
+  } | null>(null)
+  const [rootDropOver, setRootDropOver] = useState(false)
+  const [canvasDropParentId, setCanvasDropParentId] = useState<string | null>(null)
   const [sqlPreview, setSqlPreview] = useState<{
     elementId: string
     status: 'idle' | 'running' | 'ok' | 'error'
@@ -565,6 +649,7 @@ export function FormDesigner({
   const [canvasMenuPos, setCanvasMenuPos] = useState<{ x: number; y: number } | null>(null)
   const [resizingPage, setResizingPage] = useState(false)
   const panelRef = useRef<HTMLDivElement>(null)
+  const pageRef = useRef<HTMLDivElement>(null)
   const elementMenuRef = useRef<HTMLDivElement>(null)
   const canvasMenuRef = useRef<HTMLDivElement>(null)
   const elementsListRef = useRef<HTMLDivElement>(null)
@@ -581,21 +666,28 @@ export function FormDesigner({
   const formNameRef = useRef(form.name)
   const dragKindRef = useRef<FormElementKind | null>(null)
 
-  const selected = layout.elements.find((element) => element.id === selectedId) ?? null
-  const selectedIndex = selected
-    ? layout.elements.findIndex((element) => element.id === selected.id)
-    : -1
+  const locations = useMemo(() => formElementLocations(layout), [layout])
+  const selectedLocation = selectedId
+    ? (locations.find((location) => location.element.id === selectedId) ?? null)
+    : null
+  const selected = selectedLocation?.element ?? null
+  const selectedSiblings = selectedLocation
+    ? selectedLocation.parent
+      ? selectedLocation.parent.children
+      : layout.elements
+    : []
+  const selectedIndex = selectedLocation?.index ?? -1
   const atBack = !selected || selectedIndex <= 0
-  const atFront = !selected || selectedIndex >= layout.elements.length - 1
+  const atFront = !selected || selectedIndex >= selectedSiblings.length - 1
   const columns = useMemo(() => table?.columns ?? [], [table])
   const unboundColumns = useMemo(() => {
     const bound = new Set<string>()
-    for (const element of layout.elements) {
+    for (const element of locations.map((location) => location.element)) {
       const column = elementBoundColumn(element)
       if (column) bound.add(column)
     }
     return columns.filter((column) => !bound.has(column.name))
-  }, [layout.elements, columns])
+  }, [locations, columns])
   const canvasMenuColumn = canvasMenu?.columnName
     ? (columns.find((column) => column.name === canvasMenu.columnName) ?? null)
     : null
@@ -819,15 +911,7 @@ export function FormDesigner({
 
   const updateElement = useCallback(
     (id: string, updater: (element: FormElement) => FormElement, record = true) => {
-      updateLayout(
-        (previous) => ({
-          ...previous,
-          elements: previous.elements.map((element) =>
-            element.id === id ? updater(element) : element
-          )
-        }),
-        record
-      )
+      updateLayout((previous) => updateFormElement(previous, id, updater), record)
     },
     [updateLayout]
   )
@@ -862,9 +946,10 @@ export function FormDesigner({
 
   const addElement = useCallback(
     (kind: FormElementKind, cellX: number, cellY: number, column?: DatabaseColumn) => {
-      const placed = placementFor(kind, cellX, cellY, layoutRef.current.page)
+      const target = placementTarget(layoutRef.current, kind, cellX, cellY)
+      const placed = placementFor(kind, target.x, target.y, target.bounds)
       const element = placedFormElement(kind, placed.x, placed.y, column)
-      updateLayout((previous) => ({ ...previous, elements: [...previous.elements, element] }))
+      updateLayout((previous) => insertFormElement(previous, target.parentId, element))
       setSelectedId(element.id)
       setArmedKind(null)
     },
@@ -873,10 +958,7 @@ export function FormDesigner({
 
   const deleteSelected = useCallback(() => {
     if (!selectedId) return
-    updateLayout((previous) => ({
-      ...previous,
-      elements: previous.elements.filter((element) => element.id !== selectedId)
-    }))
+    updateLayout((previous) => removeFormElement(previous, selectedId).layout)
     setSelectedId(null)
   }, [selectedId, updateLayout])
 
@@ -892,19 +974,22 @@ export function FormDesigner({
   const reorderElement = useCallback(
     (dragId: string, targetId: string, before: boolean) => {
       if (dragId === targetId) return
-      updateLayout((previous) => {
-        const dragged = previous.elements.find((element) => element.id === dragId)
-        if (!dragged) return previous
-        const visual = [...previous.elements].reverse()
-        const without = visual.filter((element) => element.id !== dragId)
-        const targetIndex = without.findIndex((element) => element.id === targetId)
-        if (targetIndex === -1) return previous
-        without.splice(before ? targetIndex : targetIndex + 1, 0, dragged)
-        return { ...previous, elements: without.reverse() }
-      })
+      updateLayout((previous) => reorderFormElementRelative(previous, dragId, targetId, before))
     },
     [updateLayout]
   )
+
+  const endRowDrag = useCallback(() => {
+    setDraggingRowId(null)
+    setDropTarget(null)
+    setRootDropOver(false)
+  }, [])
+
+  const dropRowToRoot = useCallback(() => {
+    if (!draggingRowId) return
+    updateLayout((previous) => reparentFormElement(previous, draggingRowId, null))
+    endRowDrag()
+  }, [draggingRowId, endRowDrag, updateLayout])
 
   const selectElement = useCallback((id: string, scroll: boolean): void => {
     setSelectedId(id)
@@ -918,24 +1003,7 @@ export function FormDesigner({
   }, [])
 
   function moveElement(id: string, move: 'front' | 'forward' | 'backward' | 'back'): void {
-    updateLayout((previous) => {
-      const index = previous.elements.findIndex((item) => item.id === id)
-      if (index === -1) return previous
-      const last = previous.elements.length - 1
-      const target =
-        move === 'front'
-          ? last
-          : move === 'back'
-            ? 0
-            : move === 'forward'
-              ? Math.min(last, index + 1)
-              : Math.max(0, index - 1)
-      if (target === index) return previous
-      const elements = [...previous.elements]
-      const [element] = elements.splice(index, 1)
-      elements.splice(target, 0, element)
-      return { ...previous, elements }
-    })
+    updateLayout((previous) => reorderFormElement(previous, id, move))
   }
 
   function openElementMenu(event: React.MouseEvent<HTMLDivElement>, id: string): void {
@@ -990,11 +1058,24 @@ export function FormDesigner({
     if (event.button !== 0) return
     event.stopPropagation()
     setSelectedId(element.id)
+    const startLocation = findFormElementLocation(layoutRef.current, element.id)
+    if (!startLocation) return
     const startX = event.clientX
     const startY = event.clientY
-    const origin = { x: element.x, y: element.y, w: element.w, h: element.h }
+    const origin = {
+      x: element.x,
+      y: element.y,
+      absX: startLocation.absoluteX,
+      absY: startLocation.absoluteY,
+      w: element.w,
+      h: element.h
+    }
+    const parent = startLocation.parent
+    const parentWidth = parent ? parent.w : layoutRef.current.page.width
+    const parentHeight = parent ? parent.h : layoutRef.current.page.height
     let changed = false
-    const minSize = formElementMinSize(element)
+    const minSize =
+      element.kind === 'frame' ? frameMinimumSize(element) : formElementMinSize(element)
     const fixedHeight = formElementFixedHeight(element.kind, element.props)
     const fixedWidth = formElementFixedWidth(element.kind, element.props)
 
@@ -1008,37 +1089,35 @@ export function FormDesigner({
         changed = true
         pushUndoSnapshot()
       }
+      if (mode === 'move') {
+        const pageEl = pageRef.current
+        let targetFrame: FormFrameElement | null = null
+        if (element.kind !== 'frame' && pageEl) {
+          const cell = cellFromClient(moveEvent.clientX, moveEvent.clientY, pageEl)
+          targetFrame = frameAtCell(layoutRef.current, cell.x, cell.y)
+        }
+        const targetParentId = targetFrame?.id ?? null
+        setCanvasDropParentId(targetParentId)
+        const localX = origin.absX + dx - (targetFrame?.x ?? 0)
+        const localY = origin.absY + dy - (targetFrame?.y ?? 0)
+        updateLayout(
+          (previous) =>
+            setFormElementPosition(previous, element.id, targetParentId, localX, localY),
+          false
+        )
+        return
+      }
       updateLayout(
-        (previous) => ({
-          ...previous,
-          elements: previous.elements.map((item) => {
-            if (item.id !== element.id) return item
-            if (mode === 'move') {
-              return {
-                ...item,
-                x: clamp(origin.x + dx, 0, Math.max(0, previous.page.width - origin.w)),
-                y: clamp(origin.y + dy, 0, Math.max(0, previous.page.height - origin.h))
-              }
-            }
-            return {
-              ...item,
-              w:
-                fixedWidth ??
-                clamp(
-                  origin.w + dx,
-                  minSize.w,
-                  Math.max(minSize.w, previous.page.width - origin.x)
-                ),
-              h:
-                fixedHeight ??
-                clamp(
-                  origin.h + dy,
-                  minSize.h,
-                  Math.max(minSize.h, previous.page.height - origin.y)
-                )
-            }
-          })
-        }),
+        (previous) =>
+          updateFormElement(previous, element.id, (current) => ({
+            ...current,
+            w:
+              fixedWidth ??
+              clamp(origin.w + dx, minSize.w, Math.max(minSize.w, parentWidth - origin.x)),
+            h:
+              fixedHeight ??
+              clamp(origin.h + dy, minSize.h, Math.max(minSize.h, parentHeight - origin.y))
+          })),
         false
       )
     }
@@ -1047,6 +1126,7 @@ export function FormDesigner({
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
+      setCanvasDropParentId(null)
     }
 
     window.addEventListener('pointermove', onMove)
@@ -1100,11 +1180,16 @@ export function FormDesigner({
     ) as FormElementKind | null
     if (!kind || !CONTROL_KINDS.includes(kind)) return
     const cell = cellFromClient(event.clientX, event.clientY, event.currentTarget)
-    const placed = placementFor(kind, cell.x, cell.y, layoutRef.current.page)
+    const target = placementTarget(layoutRef.current, kind, cell.x, cell.y)
+    const placed = placementFor(kind, target.x, target.y, target.bounds)
     setDragGhost((current) =>
-      current && current.kind === kind && current.x === placed.x && current.y === placed.y
+      current &&
+      current.kind === kind &&
+      current.parentId === target.parentId &&
+      current.x === placed.x &&
+      current.y === placed.y
         ? current
-        : { kind, ...placed }
+        : { kind, parentId: target.parentId, ...placed }
     )
   }
 
@@ -1164,13 +1249,14 @@ export function FormDesigner({
     const startY = event.clientY
     const startLayout = layoutRef.current
     const startPage = startLayout.page
+    const startLocations = formElementLocations(startLayout)
     const minWidth = Math.max(
       FORM_MIN_PAGE_CELLS,
-      ...startLayout.elements.map((element) => element.x + element.w)
+      ...startLocations.map((location) => location.absoluteX + location.element.w)
     )
     const minHeight = Math.max(
       FORM_MIN_PAGE_CELLS,
-      ...startLayout.elements.map((element) => element.y + element.h)
+      ...startLocations.map((location) => location.absoluteY + location.element.h)
     )
     const maxWidth = Math.max(400, startPage.width, minWidth)
     const maxHeight = Math.max(400, startPage.height, minHeight)
@@ -1257,18 +1343,17 @@ export function FormDesigner({
         event.preventDefault()
         const dx = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0
         const dy = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0
-        updateLayout((previous) => ({
-          ...previous,
-          elements: previous.elements.map((element) =>
-            element.id === selectedId
-              ? {
-                  ...element,
-                  x: clamp(element.x + dx, 0, Math.max(0, previous.page.width - element.w)),
-                  y: clamp(element.y + dy, 0, Math.max(0, previous.page.height - element.h))
-                }
-              : element
+        updateLayout((previous) => {
+          const location = findFormElementLocation(previous, selectedId)
+          if (!location) return previous
+          return setFormElementPosition(
+            previous,
+            selectedId,
+            location.parentId,
+            location.element.x + dx,
+            location.element.y + dy
           )
-        }))
+        })
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -1321,10 +1406,10 @@ export function FormDesigner({
   }
 
   function changeFieldLabelPosition(next: FormLabelPosition): void {
+    if (!selectedId) return
+    const bounds = boundsForElement(layoutRef.current, selectedId)
     updateSelectedElement((current) =>
-      isEditableElement(current)
-        ? applyFieldLabelPosition(current, next, layoutRef.current.page)
-        : current
+      isEditableElement(current) ? applyFieldLabelPosition(current, next, bounds) : current
     )
   }
 
@@ -1361,12 +1446,12 @@ export function FormDesigner({
 
   const representedColumns = useMemo(() => {
     const names = new Set<string>()
-    for (const element of layout.elements) {
+    for (const { element } of locations) {
       const bound = elementBoundColumn(element)
       if (bound) names.add(bound)
     }
     return columns.filter((column) => names.has(column.name))
-  }, [layout.elements, columns])
+  }, [locations, columns])
 
   function renderBindingColumnField(element: FormBindingElement): React.JSX.Element {
     const current = element.props.column
@@ -1874,7 +1959,10 @@ export function FormDesigner({
           </p>
           <div className="db-fd-selected-meta">
             <span>
-              {layout.elements.length} element{layout.elements.length === 1 ? '' : 's'}
+              {locations.length} element{locations.length === 1 ? '' : 's'}
+              {locations.length > layout.elements.length
+                ? ` in ${layout.elements.length} top-level item${layout.elements.length === 1 ? '' : 's'}`
+                : ''}
             </span>
             {errorCount > 0 && <span className="db-fd-issue-count error">{errorCount} errors</span>}
             {warningCount > 0 && (
@@ -2001,7 +2089,7 @@ export function FormDesigner({
                         ? applyLabelRotation(
                             current,
                             Number(next) as FormLabelRotation,
-                            layout.page
+                            boundsForElement(layoutRef.current, element.id)
                           )
                         : current
                     )
@@ -2159,7 +2247,7 @@ export function FormDesigner({
                     ? applySeparatorOrientation(
                         current,
                         next === 'vertical' ? 'vertical' : 'horizontal',
-                        layout.page
+                        boundsForElement(layoutRef.current, element.id)
                       )
                     : current
                 )
@@ -2171,6 +2259,12 @@ export function FormDesigner({
 
         {element.kind === 'frame' && (
           <>
+            <div className="db-fd-field">
+              <span className="db-field-label">Contains</span>
+              <div className="db-fd-readonly">
+                {element.children.length} element{element.children.length === 1 ? '' : 's'}
+              </div>
+            </div>
             <div className="db-fd-field">
               <label className="db-field-label" htmlFor="db-fd-frame-label">
                 Frame label
@@ -2254,6 +2348,7 @@ export function FormDesigner({
         <div className="db-fd-position">
           <span>
             X {element.x} · Y {element.y}
+            {selectedLocation?.parent ? ' · relative to frame' : ''}
           </span>
           <span>
             W {element.w} · H {element.h} cells
@@ -2274,6 +2369,153 @@ export function FormDesigner({
               </div>
             ))}
           </div>
+        )}
+      </div>
+    )
+  }
+
+  function rowDropInfo(
+    element: FormElement,
+    event: React.DragEvent<HTMLDivElement>
+  ): { into: boolean; before: boolean; valid: boolean } {
+    if (!draggingRowId) return { into: false, before: true, valid: false }
+    const rect = event.currentTarget.getBoundingClientRect()
+    const ratio = rect.height > 0 ? (event.clientY - rect.top) / rect.height : 0.5
+    const layoutNow = layoutRef.current
+    const dragLocation = findFormElementLocation(layoutNow, draggingRowId)
+    const targetLocation = findFormElementLocation(layoutNow, element.id)
+    if (!dragLocation || !targetLocation) return { into: false, before: true, valid: false }
+    const canNest = element.kind === 'frame' && dragLocation.element.kind !== 'frame'
+    const into = canNest && ratio > 0.28 && ratio < 0.72
+    if (!into && dragLocation.element.kind === 'frame' && targetLocation.parentId !== null) {
+      return { into: false, before: true, valid: false }
+    }
+    return { into, before: ratio < 0.5, valid: true }
+  }
+
+  function handleRowDragOver(element: FormElement, event: React.DragEvent<HTMLDivElement>): void {
+    if (!draggingRowId || draggingRowId === element.id) return
+    const info = rowDropInfo(element, event)
+    if (!info.valid) {
+      setDropTarget((current) => (current?.id === element.id ? null : current))
+      return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    event.dataTransfer.dropEffect = 'move'
+    setRootDropOver(false)
+    setDropTarget((current) =>
+      current &&
+      current.id === element.id &&
+      current.before === info.before &&
+      current.into === info.into
+        ? current
+        : { id: element.id, before: info.before, into: info.into }
+    )
+  }
+
+  function handleRowDrop(element: FormElement, event: React.DragEvent<HTMLDivElement>): void {
+    event.preventDefault()
+    event.stopPropagation()
+    if (!draggingRowId || draggingRowId === element.id) {
+      endRowDrag()
+      return
+    }
+    const info = rowDropInfo(element, event)
+    if (!info.valid) {
+      endRowDrag()
+      return
+    }
+    if (info.into) {
+      updateLayout((previous) => reparentFormElement(previous, draggingRowId, element.id))
+    } else {
+      reorderElement(draggingRowId, element.id, !info.before)
+    }
+    endRowDrag()
+  }
+
+  function renderElementRow(element: FormElement, isChild: boolean): React.JSX.Element {
+    const isDropTarget = dropTarget?.id === element.id
+    const hasError = validation.errors.some((issue) => issue.elementId === element.id)
+    return (
+      <div
+        key={element.id}
+        draggable
+        className={`db-fd-element-row${isChild ? ' is-child' : ''}${
+          selectedId === element.id ? ' active' : ''
+        }${hasError ? ' has-error' : ''}${draggingRowId === element.id ? ' is-dragging' : ''}${
+          isDropTarget
+            ? dropTarget.into
+              ? ' drop-into'
+              : dropTarget.before
+                ? ' drop-before'
+                : ' drop-after'
+            : ''
+        }`}
+        onClick={() => selectElement(element.id, true)}
+        onDragStart={(event) => {
+          setDraggingRowId(element.id)
+          setDropTarget(null)
+          setRootDropOver(false)
+          event.dataTransfer.setData('application/x-ptnotes-form-element', element.id)
+          event.dataTransfer.effectAllowed = 'move'
+        }}
+        onDragEnd={endRowDrag}
+        onDragOver={(event) => handleRowDragOver(element, event)}
+        onDrop={(event) => handleRowDrop(element, event)}
+      >
+        <MdiIcon path={mdiDragHorizontalVariant} size={13} />
+        <MdiIcon path={CONTROL_ICONS[element.kind]} size={15} />
+        <span className="db-fd-element-row-name" title={elementDisplayName(element)}>
+          {elementDisplayName(element)}
+        </span>
+        {element.kind === 'frame' && element.children.length > 0 && (
+          <span className="db-fd-element-row-count">{element.children.length}</span>
+        )}
+      </div>
+    )
+  }
+
+  function renderCanvasElement(element: FormElement): React.JSX.Element {
+    const isSelected = element.id === selectedId
+    const hasError = validation.errors.some((issue) => issue.elementId === element.id)
+    const fixedHeight = formElementFixedHeight(element.kind, element.props)
+    const fixedWidth = formElementFixedWidth(element.kind, element.props)
+    const isDropTarget =
+      element.kind === 'frame' &&
+      (dragGhost?.parentId === element.id || canvasDropParentId === element.id)
+    return (
+      <div
+        key={element.id}
+        id={`db-fd-el-${element.id}`}
+        className={`db-fd-el db-fd-el-${element.kind}${isSelected ? ' selected' : ''}${
+          hasError ? ' has-error' : ''
+        }${isDropTarget ? ' is-drop-target' : ''}`}
+        style={{
+          left: element.x * FORM_CELL_PX,
+          top: element.y * FORM_CELL_PX,
+          width: element.w * FORM_CELL_PX,
+          height: element.h * FORM_CELL_PX
+        }}
+        onPointerDown={(event) => beginInteraction(event, element, 'move')}
+        onContextMenu={(event) => openElementMenu(event, element.id)}
+      >
+        <ElementPreview element={element} table={table} />
+        {element.kind === 'frame' && element.children.map((child) => renderCanvasElement(child))}
+        {isSelected && (
+          <span
+            className={`db-fd-resize-handle${
+              fixedHeight !== null ? ' is-width-only' : ''
+            }${fixedWidth !== null ? ' is-height-only' : ''}`}
+            title={
+              fixedHeight !== null
+                ? 'Resize width'
+                : fixedWidth !== null
+                  ? 'Resize height'
+                  : 'Resize'
+            }
+            onPointerDown={(event) => beginInteraction(event, element, 'resize')}
+          />
         )}
       </div>
     )
@@ -2388,67 +2630,62 @@ export function FormDesigner({
               </button>
               <span className="db-fd-pane-title">Elements</span>
               {!collapsedPanes.elements && (
-                <span className="db-fd-pane-count">{layout.elements.length}</span>
+                <span className="db-fd-pane-count">{locations.length}</span>
               )}
             </div>
             {!collapsedPanes.elements && (
-              <div className="db-fd-elements" ref={elementsListRef}>
+              <div
+                className="db-fd-elements"
+                ref={elementsListRef}
+                onDragOver={(event) => {
+                  if (!draggingRowId || event.target !== event.currentTarget) return
+                  const dragLocation = findFormElementLocation(layoutRef.current, draggingRowId)
+                  if (!dragLocation || dragLocation.parentId === null) return
+                  event.preventDefault()
+                  event.dataTransfer.dropEffect = 'move'
+                  setDropTarget(null)
+                  setRootDropOver(true)
+                }}
+                onDrop={(event) => {
+                  event.preventDefault()
+                  dropRowToRoot()
+                }}
+              >
                 {layout.elements.length === 0 && (
                   <div className="db-fd-empty">Add a control, then place it on the page.</div>
                 )}
-                {[...layout.elements].reverse().map((element) => {
-                  const isDropTarget = dropTarget?.id === element.id
-                  return (
-                    <div
-                      key={element.id}
-                      draggable
-                      className={`db-fd-element-row${selectedId === element.id ? ' active' : ''}${
-                        validation.errors.some((issue) => issue.elementId === element.id)
-                          ? ' has-error'
-                          : ''
-                      }${draggingRowId === element.id ? ' is-dragging' : ''}${
-                        isDropTarget ? (dropTarget.before ? ' drop-before' : ' drop-after') : ''
-                      }`}
-                      onClick={() => selectElement(element.id, true)}
-                      onDragStart={(event) => {
-                        setDraggingRowId(element.id)
-                        event.dataTransfer.setData('application/x-ptnotes-form-element', element.id)
-                        event.dataTransfer.effectAllowed = 'move'
-                      }}
-                      onDragEnd={() => {
-                        setDraggingRowId(null)
-                        setDropTarget(null)
-                      }}
-                      onDragOver={(event) => {
-                        if (!draggingRowId || draggingRowId === element.id) return
-                        event.preventDefault()
-                        event.dataTransfer.dropEffect = 'move'
-                        const rect = event.currentTarget.getBoundingClientRect()
-                        const before = event.clientY < rect.top + rect.height / 2
-                        setDropTarget((current) =>
-                          current && current.id === element.id && current.before === before
-                            ? current
-                            : { id: element.id, before }
-                        )
-                      }}
-                      onDrop={(event) => {
-                        event.preventDefault()
-                        if (!draggingRowId || draggingRowId === element.id) return
-                        const rect = event.currentTarget.getBoundingClientRect()
-                        const before = event.clientY < rect.top + rect.height / 2
-                        reorderElement(draggingRowId, element.id, before)
-                        setDraggingRowId(null)
-                        setDropTarget(null)
-                      }}
-                    >
-                      <MdiIcon path={mdiDragHorizontalVariant} size={13} />
-                      <MdiIcon path={CONTROL_ICONS[element.kind]} size={15} />
-                      <span className="db-fd-element-row-name" title={elementDisplayName(element)}>
-                        {elementDisplayName(element)}
-                      </span>
-                    </div>
-                  )
-                })}
+                {[...layout.elements].reverse().map((element) => (
+                  <Fragment key={element.id}>
+                    {renderElementRow(element, false)}
+                    {element.kind === 'frame' && element.children.length > 0 && (
+                      <div className="db-fd-element-children">
+                        {[...element.children]
+                          .reverse()
+                          .map((child) => renderElementRow(child, true))}
+                      </div>
+                    )}
+                  </Fragment>
+                ))}
+                <div
+                  className={`db-fd-elements-root-drop${rootDropOver ? ' is-over' : ''}`}
+                  onDragOver={(event) => {
+                    if (!draggingRowId) return
+                    const dragLocation = findFormElementLocation(layoutRef.current, draggingRowId)
+                    if (!dragLocation || dragLocation.parentId === null) return
+                    event.preventDefault()
+                    event.stopPropagation()
+                    event.dataTransfer.dropEffect = 'move'
+                    setDropTarget(null)
+                    setRootDropOver(true)
+                  }}
+                  onDrop={(event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    dropRowToRoot()
+                  }}
+                >
+                  Page · top level
+                </div>
               </div>
             )}
           </section>
@@ -2626,6 +2863,7 @@ export function FormDesigner({
           )}
           <div className="db-fd-scroll">
             <div
+              ref={pageRef}
               className={`db-fd-page${armedKind ? ' is-armed' : ''}${
                 resizingPage ? ' is-resizing' : ''
               }`}
@@ -2639,59 +2877,28 @@ export function FormDesigner({
               onDragLeave={handleDragLeave}
               onDrop={handleDrop}
             >
-              {layout.elements.map((element) => {
-                const isSelected = element.id === selectedId
-                const hasError = validation.errors.some((issue) => issue.elementId === element.id)
-                const fixedHeight = formElementFixedHeight(element.kind, element.props)
-                const fixedWidth = formElementFixedWidth(element.kind, element.props)
-                return (
-                  <div
-                    key={element.id}
-                    id={`db-fd-el-${element.id}`}
-                    className={`db-fd-el db-fd-el-${element.kind}${isSelected ? ' selected' : ''}${
-                      hasError ? ' has-error' : ''
-                    }`}
-                    style={{
-                      left: element.x * FORM_CELL_PX,
-                      top: element.y * FORM_CELL_PX,
-                      width: element.w * FORM_CELL_PX,
-                      height: element.h * FORM_CELL_PX
-                    }}
-                    onPointerDown={(event) => beginInteraction(event, element, 'move')}
-                    onContextMenu={(event) => openElementMenu(event, element.id)}
-                  >
-                    <ElementPreview element={element} table={table} />
-                    {isSelected && (
-                      <span
-                        className={`db-fd-resize-handle${
-                          fixedHeight !== null ? ' is-width-only' : ''
-                        }${fixedWidth !== null ? ' is-height-only' : ''}`}
-                        title={
-                          fixedHeight !== null
-                            ? 'Resize width'
-                            : fixedWidth !== null
-                              ? 'Resize height'
-                              : 'Resize'
-                        }
-                        onPointerDown={(event) => beginInteraction(event, element, 'resize')}
-                      />
-                    )}
-                  </div>
-                )
-              })}
-              {dragGhost && (
-                <div
-                  className="db-fd-ghost"
-                  style={{
-                    left: dragGhost.x * FORM_CELL_PX,
-                    top: dragGhost.y * FORM_CELL_PX,
-                    width: dragGhost.w * FORM_CELL_PX,
-                    height: dragGhost.h * FORM_CELL_PX
-                  }}
-                >
-                  <span>{FORM_ELEMENT_NAMES[dragGhost.kind]}</span>
-                </div>
-              )}
+              {layout.elements.map((element) => renderCanvasElement(element))}
+              {dragGhost &&
+                (() => {
+                  const parentLocation = dragGhost.parentId
+                    ? findFormElementLocation(layout, dragGhost.parentId)
+                    : null
+                  const left = (dragGhost.x + (parentLocation?.absoluteX ?? 0)) * FORM_CELL_PX
+                  const top = (dragGhost.y + (parentLocation?.absoluteY ?? 0)) * FORM_CELL_PX
+                  return (
+                    <div
+                      className="db-fd-ghost"
+                      style={{
+                        left,
+                        top,
+                        width: dragGhost.w * FORM_CELL_PX,
+                        height: dragGhost.h * FORM_CELL_PX
+                      }}
+                    >
+                      <span>{FORM_ELEMENT_NAMES[dragGhost.kind]}</span>
+                    </div>
+                  )
+                })()}
               <span
                 className={`db-fd-page-resize${resizingPage ? ' active' : ''}`}
                 title="Drag to resize canvas"
