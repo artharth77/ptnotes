@@ -950,6 +950,12 @@ html[data-vtab-icon-color='color'] .vtabs-btn.active.vtab-files .vtabs-label {
   min-height: 0;
   display: flex;
   flex-direction: column;
+  user-select: none;
+}
+
+.note-list input,
+.note-list textarea {
+  user-select: text;
 }
 
 .kanban-panel {
@@ -957,6 +963,7 @@ html[data-vtab-icon-color='color'] .vtabs-btn.active.vtab-files .vtabs-label {
   min-height: 0;
   display: flex;
   flex-direction: column;
+  user-select: none;
 }
 
 .sidebar-panel {
