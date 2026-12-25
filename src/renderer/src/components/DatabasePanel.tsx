@@ -96,6 +96,7 @@ export function DatabasePanel(): React.JSX.Element {
   const deleteTable = useDatabaseStore((s) => s.deleteTable)
   const deleteView = useDatabaseStore((s) => s.deleteView)
   const deleteForm = useDatabaseStore((s) => s.deleteForm)
+  const renameForm = useDatabaseStore((s) => s.renameForm)
   const deleteQuery = useDatabaseStore((s) => s.deleteQuery)
   const runSql = useDatabaseStore((s) => s.runSql)
 
@@ -103,6 +104,8 @@ export function DatabasePanel(): React.JSX.Element {
   const [createError, setCreateError] = useState('')
   const [renameOpen, setRenameOpen] = useState(false)
   const [renameError, setRenameError] = useState('')
+  const [renameFormTarget, setRenameFormTarget] = useState<DatabaseForm | null>(null)
+  const [renameFormError, setRenameFormError] = useState('')
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [newTableOpen, setNewTableOpen] = useState(false)
   const [newViewOpen, setNewViewOpen] = useState(false)
@@ -221,6 +224,20 @@ export function DatabasePanel(): React.JSX.Element {
       setRenameOpen(false)
     } catch (e) {
       setRenameError(friendlyError(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleRenameForm(value: string): Promise<void> {
+    if (!renameFormTarget || busy) return
+    setBusy(true)
+    setRenameFormError('')
+    try {
+      await renameForm(renameFormTarget.id, value)
+      setRenameFormTarget(null)
+    } catch (e) {
+      setRenameFormError(friendlyError(e))
     } finally {
       setBusy(false)
     }
@@ -677,6 +694,20 @@ export function DatabasePanel(): React.JSX.Element {
                   New form
                 </button>
                 <button
+                  className="note-menu-item"
+                  onClick={() => {
+                    const form = menuTarget.form
+                    closeMenu()
+                    setRenameFormError('')
+                    setRenameFormTarget(form)
+                  }}
+                >
+                  <span className="note-menu-icon">
+                    <MdiIcon path={mdiPencilOutline} size={16} />
+                  </span>
+                  Rename form
+                </button>
+                <button
                   className="note-menu-item danger"
                   onClick={() => {
                     closeMenu()
@@ -751,6 +782,17 @@ export function DatabasePanel(): React.JSX.Element {
           error={renameError}
           onClose={() => setRenameOpen(false)}
           onSubmit={(value) => void handleRename(value)}
+        />
+      )}
+      {renameFormTarget && (
+        <PromptModal
+          title="Rename Form"
+          placeholder="Form name"
+          initialValue={renameFormTarget.name}
+          submitLabel="Rename"
+          error={renameFormError}
+          onClose={() => setRenameFormTarget(null)}
+          onSubmit={(value) => void handleRenameForm(value)}
         />
       )}
       {deleteOpen && activeDbId && (

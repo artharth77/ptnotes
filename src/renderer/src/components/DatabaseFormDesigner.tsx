@@ -1,14 +1,17 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent
 } from 'react'
 import {
-  mdiArrowDownBold,
-  mdiArrowUpBold,
+  mdiArrowCollapseDown,
+  mdiArrowCollapseUp,
+  mdiArrowDown,
+  mdiArrowUp,
   mdiButtonCursor,
   mdiCalendarOutline,
   mdiCheckboxMarkedOutline,
@@ -16,7 +19,7 @@ import {
   mdiClose,
   mdiContentCopy,
   mdiContentSaveOutline,
-  mdiDeleteOutline,
+  mdiTrashCanOutline,
   mdiDragHorizontalVariant,
   mdiFormDropdown,
   mdiFormTextarea,
@@ -31,10 +34,13 @@ import {
   mdiMinus,
   mdiRectangleOutline,
   mdiRedo,
+  mdiResizeBottomRight,
   mdiUndo,
   mdiViewGridOutline,
   mdiViewListOutline,
-  mdiViewSequentialOutline
+  mdiViewSequentialOutline,
+  mdiWindowMinimize,
+  mdiWindowRestore
 } from '@mdi/js'
 import type { DatabaseColumn, DatabaseObject, DatabaseSqlParam } from '@shared/database'
 import {
@@ -139,6 +145,27 @@ const PALETTE_KEY = 'ptnotes:formDesigner:paletteView'
 const PANEL_WIDTH_KEY = 'ptnotes:formDesigner:panelWidth'
 const ADD_HEIGHT_KEY = 'ptnotes:formDesigner:addHeight'
 const PROPS_HEIGHT_KEY = 'ptnotes:formDesigner:propsHeight'
+const COLLAPSED_PANES_KEY = 'ptnotes:formDesigner:collapsedPanes'
+
+type DesignerPane = 'add' | 'elements' | 'properties'
+type CollapsedPanes = Record<DesignerPane, boolean>
+
+function storedCollapsedPanes(): CollapsedPanes {
+  const fallback: CollapsedPanes = { add: false, elements: false, properties: false }
+  try {
+    const parsed = JSON.parse(
+      localStorage.getItem(COLLAPSED_PANES_KEY) ?? 'null'
+    ) as Partial<CollapsedPanes> | null
+    if (!parsed || typeof parsed !== 'object') return fallback
+    return {
+      add: parsed.add === true,
+      elements: parsed.elements === true,
+      properties: parsed.properties === true
+    }
+  } catch {
+    return fallback
+  }
+}
 
 type PaletteView = 'list' | 'grid'
 type SaveState = 'idle' | 'saving' | 'saved' | 'error'
@@ -472,6 +499,7 @@ export function FormDesigner({
   const [panelWidth, setPanelWidth] = useState(() => storedNumber(PANEL_WIDTH_KEY, 280))
   const [addHeight, setAddHeight] = useState(() => storedNumber(ADD_HEIGHT_KEY, 210))
   const [propsHeight, setPropsHeight] = useState(() => storedNumber(PROPS_HEIGHT_KEY, 330))
+  const [collapsedPanes, setCollapsedPanes] = useState<CollapsedPanes>(() => storedCollapsedPanes())
   const [past, setPast] = useState<FormLayout[]>([])
   const [future, setFuture] = useState<FormLayout[]>([])
   const [saveState, setSaveState] = useState<SaveState>('saved')
@@ -492,7 +520,16 @@ export function FormDesigner({
     rows: string[]
   } | null>(null)
   const [previewParamValues, setPreviewParamValues] = useState<Record<string, string>>({})
+  const [elementMenu, setElementMenu] = useState<{
+    id: string
+    x: number
+    y: number
+  } | null>(null)
+  const [elementMenuPos, setElementMenuPos] = useState<{ x: number; y: number } | null>(null)
+  const [resizingPage, setResizingPage] = useState(false)
   const panelRef = useRef<HTMLDivElement>(null)
+  const elementMenuRef = useRef<HTMLDivElement>(null)
+  const elementsListRef = useRef<HTMLDivElement>(null)
   const sqlTextareaRef = useRef<HTMLTextAreaElement>(null)
   const layoutRef = useRef(layout)
   const latestRef = useRef({ name, layout })
@@ -507,6 +544,11 @@ export function FormDesigner({
   const dragKindRef = useRef<FormElementKind | null>(null)
 
   const selected = layout.elements.find((element) => element.id === selectedId) ?? null
+  const selectedIndex = selected
+    ? layout.elements.findIndex((element) => element.id === selected.id)
+    : -1
+  const atBack = !selected || selectedIndex <= 0
+  const atFront = !selected || selectedIndex >= layout.elements.length - 1
   const columns = useMemo(() => table?.columns ?? [], [table])
   const errorCount = validation.errors.length
   const warningCount = validation.warnings.length
@@ -521,7 +563,64 @@ export function FormDesigner({
   }, [name, layout])
 
   useEffect(() => {
-    formNameRef.current = form.name
+    if (!selectedId || collapsedPanes.elements) return
+    const list = elementsListRef.current
+    const row = list?.querySelector<HTMLElement>('.db-fd-element-row.active')
+    if (!list || !row) return
+    const listRect = list.getBoundingClientRect()
+    const rowRect = row.getBoundingClientRect()
+    if (rowRect.top < listRect.top) {
+      list.scrollTop -= listRect.top - rowRect.top + 4
+    } else if (rowRect.bottom > listRect.bottom) {
+      list.scrollTop += rowRect.bottom - listRect.bottom + 4
+    }
+  }, [selectedId, collapsedPanes.elements])
+
+  useLayoutEffect(() => {
+    if (!elementMenu) return
+    const menu = elementMenuRef.current
+    if (!menu) return
+    setElementMenuPos({
+      x: Math.max(8, Math.min(elementMenu.x, window.innerWidth - menu.offsetWidth - 8)),
+      y: Math.max(8, Math.min(elementMenu.y, window.innerHeight - menu.offsetHeight - 8))
+    })
+  }, [elementMenu])
+
+  useEffect(() => {
+    if (!elementMenu) return
+    function close(): void {
+      setElementMenu(null)
+      setElementMenuPos(null)
+    }
+    function onKey(event: KeyboardEvent): void {
+      if (event.key === 'Escape') close()
+    }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('resize', close)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('resize', close)
+    }
+  }, [elementMenu])
+
+  useEffect(() => {
+    const nextName = form.name
+    const previousName = formNameRef.current
+    if (previousName === nextName) return
+    formNameRef.current = nextName
+    const localName = latestRef.current.name
+    const unchangedLocally = localName === previousName || localName.trim() === previousName
+    if (!unchangedLocally) return
+    try {
+      const saved = JSON.parse(savedSnapshotRef.current) as { layout: FormLayout }
+      savedSnapshotRef.current = draftSnapshot(nextName, saved.layout)
+    } catch {
+      savedSnapshotRef.current = draftSnapshot(nextName, latestRef.current.layout)
+    }
+    if (localName !== nextName) {
+      latestRef.current = { ...latestRef.current, name: nextName }
+      setName(nextName)
+    }
   }, [form.name])
 
   useEffect(() => {
@@ -543,6 +642,10 @@ export function FormDesigner({
   useEffect(() => {
     localStorage.setItem(PROPS_HEIGHT_KEY, String(propsHeight))
   }, [propsHeight])
+
+  useEffect(() => {
+    localStorage.setItem(COLLAPSED_PANES_KEY, JSON.stringify(collapsedPanes))
+  }, [collapsedPanes])
 
   const flushAutosave = useCallback(async (): Promise<void> => {
     if (savingRef.current) {
@@ -737,16 +840,38 @@ export function FormDesigner({
     }, 0)
   }, [])
 
-  function moveElementToEdge(id: string, edge: 'front' | 'back'): void {
+  function moveElement(id: string, move: 'front' | 'forward' | 'backward' | 'back'): void {
     updateLayout((previous) => {
-      const element = previous.elements.find((item) => item.id === id)
-      if (!element) return previous
-      const rest = previous.elements.filter((item) => item.id !== id)
-      return {
-        ...previous,
-        elements: edge === 'front' ? [...rest, element] : [element, ...rest]
-      }
+      const index = previous.elements.findIndex((item) => item.id === id)
+      if (index === -1) return previous
+      const last = previous.elements.length - 1
+      const target =
+        move === 'front'
+          ? last
+          : move === 'back'
+            ? 0
+            : move === 'forward'
+              ? Math.min(last, index + 1)
+              : Math.max(0, index - 1)
+      if (target === index) return previous
+      const elements = [...previous.elements]
+      const [element] = elements.splice(index, 1)
+      elements.splice(target, 0, element)
+      return { ...previous, elements }
     })
+  }
+
+  function openElementMenu(event: React.MouseEvent<HTMLDivElement>, id: string): void {
+    event.preventDefault()
+    event.stopPropagation()
+    setSelectedId(id)
+    setElementMenuPos(null)
+    setElementMenu({ id, x: event.clientX, y: event.clientY })
+  }
+
+  function closeElementMenu(): void {
+    setElementMenu(null)
+    setElementMenuPos(null)
   }
 
   function beginInteraction(
@@ -835,6 +960,7 @@ export function FormDesigner({
   }
 
   function handlePagePointerDown(event: ReactPointerEvent<HTMLDivElement>): void {
+    if (event.button !== 0) return
     if (armedKind) {
       const cell = cellFromClient(event.clientX, event.clientY, event.currentTarget)
       addElement(armedKind, cell.x, cell.y)
@@ -880,6 +1006,11 @@ export function FormDesigner({
     if (!next || !event.currentTarget.contains(next)) setDragGhost(null)
   }
 
+  function togglePane(pane: DesignerPane): void {
+    if (pane === 'add' && !collapsedPanes.add) setArmedKind(null)
+    setCollapsedPanes((current) => ({ ...current, [pane]: !current[pane] }))
+  }
+
   function beginPanelResize(event: ReactPointerEvent<HTMLDivElement>): void {
     event.preventDefault()
     const startX = event.clientX
@@ -918,6 +1049,63 @@ export function FormDesigner({
     window.addEventListener('pointerup', onUp)
   }
 
+  function beginPageResize(event: ReactPointerEvent<HTMLSpanElement>): void {
+    if (event.button !== 0) return
+    event.preventDefault()
+    event.stopPropagation()
+    const startX = event.clientX
+    const startY = event.clientY
+    const startLayout = layoutRef.current
+    const startPage = startLayout.page
+    const minWidth = Math.max(
+      FORM_MIN_PAGE_CELLS,
+      ...startLayout.elements.map((element) => element.x + element.w)
+    )
+    const minHeight = Math.max(
+      FORM_MIN_PAGE_CELLS,
+      ...startLayout.elements.map((element) => element.y + element.h)
+    )
+    const maxWidth = Math.max(400, startPage.width, minWidth)
+    const maxHeight = Math.max(400, startPage.height, minHeight)
+    let changed = false
+    const previousCursor = document.body.style.cursor
+    document.body.style.cursor = 'nwse-resize'
+    setResizingPage(true)
+
+    function onMove(moveEvent: PointerEvent): void {
+      const dx = Math.round((moveEvent.clientX - startX) / FORM_CELL_PX)
+      const dy = Math.round((moveEvent.clientY - startY) / FORM_CELL_PX)
+      const width = clamp(startPage.width + dx, minWidth, maxWidth)
+      const height = clamp(startPage.height + dy, minHeight, maxHeight)
+      if (width === layoutRef.current.page.width && height === layoutRef.current.page.height) {
+        return
+      }
+      if (!changed) {
+        changed = true
+        pushUndoSnapshot()
+      }
+      updateLayout(
+        (previous) => ({
+          ...previous,
+          page: { ...previous.page, width, height }
+        }),
+        false
+      )
+    }
+
+    function onUp(): void {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      document.body.style.cursor = previousCursor
+      setResizingPage(false)
+    }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+  }
+
   useEffect(() => {
     function isTypingTarget(target: EventTarget | null): boolean {
       if (!(target instanceof HTMLElement)) return false
@@ -931,6 +1119,7 @@ export function FormDesigner({
     function onKeyDown(event: KeyboardEvent): void {
       if (event.defaultPrevented) return
       if (document.querySelector('.modal-overlay')) return
+      if (elementMenu) return
       const mod = event.metaKey || event.ctrlKey
       if (mod && event.key.toLowerCase() === 'z') {
         if (isTypingTarget(event.target)) return
@@ -977,7 +1166,7 @@ export function FormDesigner({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [selectedId, deleteSelected, updateLayout, undo, redo])
+  }, [selectedId, deleteSelected, updateLayout, undo, redo, elementMenu])
 
   function updateSelectedElement(
     updater: (element: FormElement) => FormElement,
@@ -1611,40 +1800,6 @@ export function FormDesigner({
             <div className="db-fd-props-kind">{FORM_ELEMENT_NAMES[element.kind]}</div>
             <div className="db-fd-props-name">{elementDisplayName(element)}</div>
           </div>
-          <div className="db-fd-el-actions">
-            <button
-              type="button"
-              className="icon-btn small"
-              title="Send to back"
-              onClick={() => moveElementToEdge(element.id, 'back')}
-            >
-              <MdiIcon path={mdiArrowDownBold} size={14} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn small"
-              title="Bring to front"
-              onClick={() => moveElementToEdge(element.id, 'front')}
-            >
-              <MdiIcon path={mdiArrowUpBold} size={14} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn small"
-              title="Duplicate"
-              onClick={duplicateSelected}
-            >
-              <MdiIcon path={mdiContentCopy} size={14} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn small danger"
-              title="Delete"
-              onClick={deleteSelected}
-            >
-              <MdiIcon path={mdiDeleteOutline} size={14} />
-            </button>
-          </div>
         </div>
 
         {element.kind === 'label' && (
@@ -2021,142 +2176,209 @@ export function FormDesigner({
     <div className="db-fd-shell">
       <div className="db-fd-body">
         <aside className="db-fd-panel" style={{ width: panelWidth }} ref={panelRef}>
-          <section className="db-fd-pane" style={{ height: addHeight }}>
+          <section
+            className={`db-fd-pane${collapsedPanes.add ? ' is-collapsed' : ''}`}
+            style={collapsedPanes.add ? undefined : { height: addHeight }}
+          >
             <div className="db-fd-pane-head">
-              <span>Add</span>
-              <div className="db-fd-palette-toggle">
-                <button
-                  type="button"
-                  className={paletteView === 'list' ? 'active' : ''}
-                  title="List view"
-                  onClick={() => setPaletteView('list')}
-                >
-                  <MdiIcon path={mdiViewListOutline} size={14} />
-                </button>
-                <button
-                  type="button"
-                  className={paletteView === 'grid' ? 'active' : ''}
-                  title="Icon view"
-                  onClick={() => setPaletteView('grid')}
-                >
-                  <MdiIcon path={mdiViewGridOutline} size={14} />
-                </button>
-              </div>
+              <button
+                type="button"
+                className="db-fd-pane-toggle"
+                title={`${collapsedPanes.add ? 'Restore' : 'Minimize'} Add pane`}
+                aria-label={`${collapsedPanes.add ? 'Restore' : 'Minimize'} Add pane`}
+                aria-expanded={!collapsedPanes.add}
+                onClick={() => togglePane('add')}
+              >
+                <MdiIcon
+                  path={collapsedPanes.add ? mdiWindowRestore : mdiWindowMinimize}
+                  size={14}
+                />
+              </button>
+              <span className="db-fd-pane-title">Add</span>
+              {!collapsedPanes.add && (
+                <div className="db-fd-palette-toggle">
+                  <button
+                    type="button"
+                    className={paletteView === 'list' ? 'active' : ''}
+                    title="List view"
+                    onClick={() => setPaletteView('list')}
+                  >
+                    <MdiIcon path={mdiViewListOutline} size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className={paletteView === 'grid' ? 'active' : ''}
+                    title="Icon view"
+                    onClick={() => setPaletteView('grid')}
+                  >
+                    <MdiIcon path={mdiViewGridOutline} size={14} />
+                  </button>
+                </div>
+              )}
             </div>
-            <div className={`db-fd-palette ${paletteView === 'grid' ? 'is-grid' : ''}`}>
-              {CONTROL_KINDS.map((kind) => (
-                <button
-                  key={kind}
-                  type="button"
-                  draggable
-                  className={`db-fd-palette-item${armedKind === kind ? ' active' : ''}`}
-                  title={`Add ${FORM_ELEMENT_NAMES[kind]}`}
-                  onClick={() => setArmedKind((current) => (current === kind ? null : kind))}
-                  onDragStart={(event) => {
-                    event.dataTransfer.setData('application/x-ptnotes-form-control', kind)
-                    event.dataTransfer.effectAllowed = 'copy'
-                    dragKindRef.current = kind
-                    setArmedKind(null)
-                  }}
-                  onDragEnd={() => {
-                    dragKindRef.current = null
-                    setDragGhost(null)
-                  }}
-                >
-                  <MdiIcon path={CONTROL_ICONS[kind]} size={18} />
-                  <span>{FORM_ELEMENT_NAMES[kind]}</span>
-                </button>
-              ))}
+            {!collapsedPanes.add && (
+              <>
+                <div className={`db-fd-palette ${paletteView === 'grid' ? 'is-grid' : ''}`}>
+                  {CONTROL_KINDS.map((kind) => (
+                    <button
+                      key={kind}
+                      type="button"
+                      draggable
+                      className={`db-fd-palette-item${armedKind === kind ? ' active' : ''}`}
+                      title={`Add ${FORM_ELEMENT_NAMES[kind]}`}
+                      onClick={() => setArmedKind((current) => (current === kind ? null : kind))}
+                      onDragStart={(event) => {
+                        event.dataTransfer.setData('application/x-ptnotes-form-control', kind)
+                        event.dataTransfer.effectAllowed = 'copy'
+                        dragKindRef.current = kind
+                        setArmedKind(null)
+                      }}
+                      onDragEnd={() => {
+                        dragKindRef.current = null
+                        setDragGhost(null)
+                      }}
+                    >
+                      <MdiIcon path={CONTROL_ICONS[kind]} size={18} />
+                      <span>{FORM_ELEMENT_NAMES[kind]}</span>
+                    </button>
+                  ))}
+                </div>
+                {armedKind && (
+                  <div className="db-fd-palette-hint">
+                    Click on the page to place {FORM_ELEMENT_NAMES[armedKind]}.
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+          {!collapsedPanes.add && (
+            <div
+              className="db-fd-divider"
+              title="Resize Add pane"
+              onPointerDown={(event) => beginPaneResize(event, 'add')}
+            >
+              <MdiIcon path={mdiDragHorizontalVariant} size={14} />
             </div>
-            {armedKind && (
-              <div className="db-fd-palette-hint">
-                Click on the page to place {FORM_ELEMENT_NAMES[armedKind]}.
+          )}
+          <section
+            className={`db-fd-pane db-fd-elements-pane${
+              collapsedPanes.elements ? ' is-collapsed' : ''
+            }`}
+          >
+            <div className="db-fd-pane-head">
+              <button
+                type="button"
+                className="db-fd-pane-toggle"
+                title={`${collapsedPanes.elements ? 'Restore' : 'Minimize'} Elements pane`}
+                aria-label={`${collapsedPanes.elements ? 'Restore' : 'Minimize'} Elements pane`}
+                aria-expanded={!collapsedPanes.elements}
+                onClick={() => togglePane('elements')}
+              >
+                <MdiIcon
+                  path={collapsedPanes.elements ? mdiWindowRestore : mdiWindowMinimize}
+                  size={14}
+                />
+              </button>
+              <span className="db-fd-pane-title">Elements</span>
+              {!collapsedPanes.elements && (
+                <span className="db-fd-pane-count">{layout.elements.length}</span>
+              )}
+            </div>
+            {!collapsedPanes.elements && (
+              <div className="db-fd-elements" ref={elementsListRef}>
+                {layout.elements.length === 0 && (
+                  <div className="db-fd-empty">Add a control, then place it on the page.</div>
+                )}
+                {[...layout.elements].reverse().map((element) => {
+                  const isDropTarget = dropTarget?.id === element.id
+                  return (
+                    <div
+                      key={element.id}
+                      draggable
+                      className={`db-fd-element-row${selectedId === element.id ? ' active' : ''}${
+                        validation.errors.some((issue) => issue.elementId === element.id)
+                          ? ' has-error'
+                          : ''
+                      }${draggingRowId === element.id ? ' is-dragging' : ''}${
+                        isDropTarget ? (dropTarget.before ? ' drop-before' : ' drop-after') : ''
+                      }`}
+                      onClick={() => selectElement(element.id, true)}
+                      onDragStart={(event) => {
+                        setDraggingRowId(element.id)
+                        event.dataTransfer.setData('application/x-ptnotes-form-element', element.id)
+                        event.dataTransfer.effectAllowed = 'move'
+                      }}
+                      onDragEnd={() => {
+                        setDraggingRowId(null)
+                        setDropTarget(null)
+                      }}
+                      onDragOver={(event) => {
+                        if (!draggingRowId || draggingRowId === element.id) return
+                        event.preventDefault()
+                        event.dataTransfer.dropEffect = 'move'
+                        const rect = event.currentTarget.getBoundingClientRect()
+                        const before = event.clientY < rect.top + rect.height / 2
+                        setDropTarget((current) =>
+                          current && current.id === element.id && current.before === before
+                            ? current
+                            : { id: element.id, before }
+                        )
+                      }}
+                      onDrop={(event) => {
+                        event.preventDefault()
+                        if (!draggingRowId || draggingRowId === element.id) return
+                        const rect = event.currentTarget.getBoundingClientRect()
+                        const before = event.clientY < rect.top + rect.height / 2
+                        reorderElement(draggingRowId, element.id, before)
+                        setDraggingRowId(null)
+                        setDropTarget(null)
+                      }}
+                    >
+                      <MdiIcon path={mdiDragHorizontalVariant} size={13} />
+                      <MdiIcon path={CONTROL_ICONS[element.kind]} size={15} />
+                      <span className="db-fd-element-row-name" title={elementDisplayName(element)}>
+                        {elementDisplayName(element)}
+                      </span>
+                    </div>
+                  )
+                })}
               </div>
             )}
           </section>
-          <div
-            className="db-fd-divider"
-            title="Resize Add pane"
-            onPointerDown={(event) => beginPaneResize(event, 'add')}
+          {!collapsedPanes.properties && (
+            <div
+              className="db-fd-divider"
+              title="Resize Properties pane"
+              onPointerDown={(event) => beginPaneResize(event, 'props')}
+            >
+              <MdiIcon path={mdiDragHorizontalVariant} size={14} />
+            </div>
+          )}
+          <section
+            className={`db-fd-pane db-fd-props-pane${
+              collapsedPanes.properties ? ' is-collapsed' : ''
+            }`}
+            style={collapsedPanes.properties ? undefined : { height: propsHeight }}
           >
-            <MdiIcon path={mdiDragHorizontalVariant} size={14} />
-          </div>
-          <section className="db-fd-pane db-fd-elements-pane">
             <div className="db-fd-pane-head">
-              <span>Elements</span>
-              <span className="db-fd-pane-count">{layout.elements.length}</span>
+              <button
+                type="button"
+                className="db-fd-pane-toggle"
+                title={`${collapsedPanes.properties ? 'Restore' : 'Minimize'} Properties pane`}
+                aria-label={`${collapsedPanes.properties ? 'Restore' : 'Minimize'} Properties pane`}
+                aria-expanded={!collapsedPanes.properties}
+                onClick={() => togglePane('properties')}
+              >
+                <MdiIcon
+                  path={collapsedPanes.properties ? mdiWindowRestore : mdiWindowMinimize}
+                  size={14}
+                />
+              </button>
+              <span className="db-fd-pane-title">Properties</span>
             </div>
-            <div className="db-fd-elements">
-              {layout.elements.length === 0 && (
-                <div className="db-fd-empty">Add a control, then place it on the page.</div>
-              )}
-              {[...layout.elements].reverse().map((element) => {
-                const isDropTarget = dropTarget?.id === element.id
-                return (
-                  <div
-                    key={element.id}
-                    draggable
-                    className={`db-fd-element-row${selectedId === element.id ? ' active' : ''}${
-                      validation.errors.some((issue) => issue.elementId === element.id)
-                        ? ' has-error'
-                        : ''
-                    }${draggingRowId === element.id ? ' is-dragging' : ''}${
-                      isDropTarget ? (dropTarget.before ? ' drop-before' : ' drop-after') : ''
-                    }`}
-                    onClick={() => selectElement(element.id, true)}
-                    onDragStart={(event) => {
-                      setDraggingRowId(element.id)
-                      event.dataTransfer.setData('application/x-ptnotes-form-element', element.id)
-                      event.dataTransfer.effectAllowed = 'move'
-                    }}
-                    onDragEnd={() => {
-                      setDraggingRowId(null)
-                      setDropTarget(null)
-                    }}
-                    onDragOver={(event) => {
-                      if (!draggingRowId || draggingRowId === element.id) return
-                      event.preventDefault()
-                      event.dataTransfer.dropEffect = 'move'
-                      const rect = event.currentTarget.getBoundingClientRect()
-                      const before = event.clientY < rect.top + rect.height / 2
-                      setDropTarget((current) =>
-                        current && current.id === element.id && current.before === before
-                          ? current
-                          : { id: element.id, before }
-                      )
-                    }}
-                    onDrop={(event) => {
-                      event.preventDefault()
-                      if (!draggingRowId || draggingRowId === element.id) return
-                      const rect = event.currentTarget.getBoundingClientRect()
-                      const before = event.clientY < rect.top + rect.height / 2
-                      reorderElement(draggingRowId, element.id, before)
-                      setDraggingRowId(null)
-                      setDropTarget(null)
-                    }}
-                  >
-                    <MdiIcon path={mdiDragHorizontalVariant} size={13} />
-                    <MdiIcon path={CONTROL_ICONS[element.kind]} size={15} />
-                    <span className="db-fd-element-row-name" title={elementDisplayName(element)}>
-                      {elementDisplayName(element)}
-                    </span>
-                  </div>
-                )
-              })}
-            </div>
-          </section>
-          <div
-            className="db-fd-divider"
-            title="Resize Properties pane"
-            onPointerDown={(event) => beginPaneResize(event, 'props')}
-          >
-            <MdiIcon path={mdiDragHorizontalVariant} size={14} />
-          </div>
-          <section className="db-fd-pane db-fd-props-pane" style={{ height: propsHeight }}>
-            <div className="db-fd-pane-head">
-              <span>Properties</span>
-            </div>
-            <div className="db-fd-props-scroll">{renderProperties()}</div>
+            {!collapsedPanes.properties && (
+              <div className="db-fd-props-scroll">{renderProperties()}</div>
+            )}
           </section>
         </aside>
         <div
@@ -2166,42 +2388,84 @@ export function FormDesigner({
         />
         <div className="db-fd-stage">
           <div className="db-fd-stage-toolbar">
-            <div className="db-fd-toolbar-group">
+            <div className="db-icon-group">
               <button
                 type="button"
-                className="icon-btn small"
+                className="icon-btn"
                 title="Undo"
                 disabled={past.length === 0}
                 onClick={undo}
               >
-                <MdiIcon path={mdiUndo} size={15} />
+                <MdiIcon path={mdiUndo} size={16} />
               </button>
               <button
                 type="button"
-                className="icon-btn small"
+                className="icon-btn"
                 title="Redo"
                 disabled={future.length === 0}
                 onClick={redo}
               >
-                <MdiIcon path={mdiRedo} size={15} />
+                <MdiIcon path={mdiRedo} size={16} />
+              </button>
+            </div>
+            <span className="db-toolbar-divider" />
+            <div className="db-icon-group">
+              <button
+                type="button"
+                className="icon-btn"
+                title="Bring to front"
+                disabled={atFront}
+                onClick={() => selected && moveElement(selected.id, 'front')}
+              >
+                <MdiIcon path={mdiArrowCollapseUp} size={16} />
               </button>
               <button
                 type="button"
-                className="icon-btn small"
+                className="icon-btn"
+                title="Bring forward"
+                disabled={atFront}
+                onClick={() => selected && moveElement(selected.id, 'forward')}
+              >
+                <MdiIcon path={mdiArrowUp} size={16} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                title="Send backward"
+                disabled={atBack}
+                onClick={() => selected && moveElement(selected.id, 'backward')}
+              >
+                <MdiIcon path={mdiArrowDown} size={16} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                title="Send to back"
+                disabled={atBack}
+                onClick={() => selected && moveElement(selected.id, 'back')}
+              >
+                <MdiIcon path={mdiArrowCollapseDown} size={16} />
+              </button>
+            </div>
+            <span className="db-toolbar-divider" />
+            <div className="db-icon-group">
+              <button
+                type="button"
+                className="icon-btn"
                 title="Duplicate selected"
                 disabled={!selected}
                 onClick={duplicateSelected}
               >
-                <MdiIcon path={mdiContentCopy} size={15} />
+                <MdiIcon path={mdiContentCopy} size={16} />
               </button>
               <button
                 type="button"
-                className="icon-btn small"
+                className="icon-btn"
                 title="Delete selected"
                 disabled={!selected}
                 onClick={deleteSelected}
               >
-                <MdiIcon path={mdiDeleteOutline} size={15} />
+                <MdiIcon path={mdiTrashCanOutline} size={16} />
               </button>
             </div>
             <span className="db-fd-grid-meta">
@@ -2255,7 +2519,9 @@ export function FormDesigner({
           )}
           <div className="db-fd-scroll">
             <div
-              className={`db-fd-page${armedKind ? ' is-armed' : ''}`}
+              className={`db-fd-page${armedKind ? ' is-armed' : ''}${
+                resizingPage ? ' is-resizing' : ''
+              }`}
               style={{
                 width: layout.page.width * FORM_CELL_PX,
                 height: layout.page.height * FORM_CELL_PX
@@ -2284,6 +2550,7 @@ export function FormDesigner({
                       height: element.h * FORM_CELL_PX
                     }}
                     onPointerDown={(event) => beginInteraction(event, element, 'move')}
+                    onContextMenu={(event) => openElementMenu(event, element.id)}
                   >
                     <ElementPreview element={element} table={table} />
                     {isSelected && (
@@ -2317,10 +2584,128 @@ export function FormDesigner({
                   <span>{FORM_ELEMENT_NAMES[dragGhost.kind]}</span>
                 </div>
               )}
+              <span
+                className={`db-fd-page-resize${resizingPage ? ' active' : ''}`}
+                title="Drag to resize canvas"
+                aria-label="Resize canvas"
+                onPointerDown={beginPageResize}
+                onContextMenu={(event) => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                }}
+              >
+                <MdiIcon path={mdiResizeBottomRight} size={16} />
+              </span>
             </div>
           </div>
         </div>
       </div>
+      {elementMenu && (
+        <>
+          <div
+            className="menu-overlay"
+            onClick={closeElementMenu}
+            onContextMenu={(event) => {
+              event.preventDefault()
+              closeElementMenu()
+            }}
+          />
+          <div
+            ref={elementMenuRef}
+            className="note-menu"
+            style={{
+              left: elementMenuPos?.x ?? elementMenu.x,
+              top: elementMenuPos?.y ?? elementMenu.y,
+              visibility: elementMenuPos ? 'visible' : 'hidden'
+            }}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="note-menu-item"
+              disabled={atFront}
+              onClick={() => {
+                if (selected) moveElement(selected.id, 'front')
+                closeElementMenu()
+              }}
+            >
+              <span className="note-menu-icon">
+                <MdiIcon path={mdiArrowCollapseUp} size={16} />
+              </span>
+              Bring to front
+            </button>
+            <button
+              type="button"
+              className="note-menu-item"
+              disabled={atFront}
+              onClick={() => {
+                if (selected) moveElement(selected.id, 'forward')
+                closeElementMenu()
+              }}
+            >
+              <span className="note-menu-icon">
+                <MdiIcon path={mdiArrowUp} size={16} />
+              </span>
+              Bring forward
+            </button>
+            <button
+              type="button"
+              className="note-menu-item"
+              disabled={atBack}
+              onClick={() => {
+                if (selected) moveElement(selected.id, 'backward')
+                closeElementMenu()
+              }}
+            >
+              <span className="note-menu-icon">
+                <MdiIcon path={mdiArrowDown} size={16} />
+              </span>
+              Send backward
+            </button>
+            <button
+              type="button"
+              className="note-menu-item"
+              disabled={atBack}
+              onClick={() => {
+                if (selected) moveElement(selected.id, 'back')
+                closeElementMenu()
+              }}
+            >
+              <span className="note-menu-icon">
+                <MdiIcon path={mdiArrowCollapseDown} size={16} />
+              </span>
+              Send to back
+            </button>
+            <div className="note-menu-sep" />
+            <button
+              type="button"
+              className="note-menu-item"
+              onClick={() => {
+                duplicateSelected()
+                closeElementMenu()
+              }}
+            >
+              <span className="note-menu-icon">
+                <MdiIcon path={mdiContentCopy} size={16} />
+              </span>
+              Duplicate
+            </button>
+            <button
+              type="button"
+              className="note-menu-item danger"
+              onClick={() => {
+                deleteSelected()
+                closeElementMenu()
+              }}
+            >
+              <span className="note-menu-icon">
+                <MdiIcon path={mdiTrashCanOutline} size={16} />
+              </span>
+              Delete
+            </button>
+          </div>
+        </>
+      )}
     </div>
   )
 }

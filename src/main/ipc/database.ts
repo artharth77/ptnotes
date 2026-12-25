@@ -124,6 +124,11 @@ export function registerDatabaseIpc(store: DatabaseStore): void {
       store.saveForm(project, id, input)
   )
   rpc.handle(
+    'database:renameForm',
+    async (_e: InvokeCtx, project: string, id: string, formId: string, name: string) =>
+      store.renameForm(project, id, formId, name)
+  )
+  rpc.handle(
     'database:deleteForm',
     async (_e: InvokeCtx, project: string, id: string, formId: string) =>
       store.deleteForm(project, id, formId)

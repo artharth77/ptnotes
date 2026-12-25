@@ -66,6 +66,7 @@ export interface DatabaseState {
   selectForm: (id: string) => Promise<void>
   saveForm: (input: DatabaseSaveFormInput) => Promise<void>
   autosaveForm: (input: DatabaseSaveFormInput) => Promise<void>
+  renameForm: (id: string, name: string) => Promise<void>
   deleteForm: (id: string) => Promise<void>
   openConsole: (savedQueryId?: string) => void
   newQuery: () => void
@@ -408,6 +409,14 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
     const { project, activeDbId } = get()
     if (!project || !activeDbId || !input.id) return
     const forms = await window.ptnotes.database.saveForm(project, activeDbId, input)
+    if (get().project !== project || get().activeDbId !== activeDbId) return
+    set({ forms })
+  },
+
+  async renameForm(id, name) {
+    const { project, activeDbId } = get()
+    if (!project || !activeDbId) return
+    const forms = await window.ptnotes.database.renameForm(project, activeDbId, id, name)
     if (get().project !== project || get().activeDbId !== activeDbId) return
     set({ forms })
   },

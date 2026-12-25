@@ -813,13 +813,12 @@ const boundEmailLayout = {
     }
   ]
 }
-const warningValidation = validateDatabaseForm(
+const noSaveValidation = validateDatabaseForm(
   { object: 'people', layout: boundEmailLayout },
   validationTable
 )
-assert.equal(warningValidation.errors.length, 0)
-assert.equal(warningValidation.warnings.length, 1)
-assert.match(warningValidation.warnings[0].message, /no Save/)
+assert.equal(noSaveValidation.errors.length, 0)
+assert.equal(noSaveValidation.warnings.length, 0)
 
 const completeValidation = validateDatabaseForm(
   {
@@ -2534,6 +2533,20 @@ try {
   assert.equal(editedForms[0].createdAt, targetForm.createdAt)
   assert.equal(editedForms[0].updatedAt >= targetForm.updatedAt, true)
 
+  const renamedTargetForms = await store.renameForm(
+    project,
+    created.id,
+    targetForm.id,
+    '  Target Renamed  '
+  )
+  assert.equal(renamedTargetForms.length, 1)
+  assert.equal(renamedTargetForms[0].id, targetForm.id)
+  assert.equal(renamedTargetForms[0].name, 'Target Renamed')
+  assert.equal(renamedTargetForms[0].object, 'form_target')
+  assert.deepEqual(renamedTargetForms[0].layout, normalizeFormLayout(editedLayout))
+  assert.equal(renamedTargetForms[0].createdAt, targetForm.createdAt)
+  assert.equal(renamedTargetForms[0].updatedAt >= editedForms[0].updatedAt, true)
+
   const renamedFormSchema = await store.alterTable(project, created.id, {
     object: 'form_target',
     name: 'form_target_renamed',
@@ -2566,12 +2579,26 @@ try {
   assert.equal(withTempForm.length, 2)
   const tempForm = withTempForm.find((f) => f.name === 'Temp Form')
   assert.ok(tempForm)
+  await assert.rejects(
+    () => store.renameForm(project, created.id, tempForm.id, 'target renamed'),
+    /already exists/
+  )
+  await assert.rejects(
+    () => store.renameForm(project, created.id, 'missing-form', 'Anything'),
+    /Form not found/
+  )
+  await assert.rejects(
+    () => store.renameForm(project, created.id, tempForm.id, '   '),
+    /Form name is required/
+  )
+  const renamedTempForms = await store.renameForm(project, created.id, tempForm.id, 'Temp Renamed')
+  assert.ok(renamedTempForms.some((f) => f.id === tempForm.id && f.name === 'Temp Renamed'))
   assert.equal((await store.deleteForm(project, created.id, tempForm.id)).length, 1)
   await store.deleteView(project, created.id, 'form_target_view')
   const afterViewDeleteForms = await store.listForms(project, created.id)
   assert.deepEqual(
     afterViewDeleteForms.map((f) => f.name),
-    ['Target Form']
+    ['Target Renamed']
   )
   await store.deleteTable(project, created.id, 'form_target_renamed')
   assert.deepEqual(await store.listForms(project, created.id), [])

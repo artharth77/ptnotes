@@ -1518,19 +1518,6 @@ export function validateDatabaseForm(
     })
   }
 
-  const hasEditable = layout.elements.some((element) => isEditableElement(element))
-  const hasSave = layout.elements.some(
-    (element) =>
-      element.kind === 'button' &&
-      (element.props.action === 'save' || element.props.action === 'saveNew')
-  )
-  if (hasEditable && !hasSave) {
-    add({
-      severity: 'warning',
-      message: 'This form has editable controls but no Save or Save and new button.'
-    })
-  }
-
   return {
     issues,
     errors: issues.filter((issue) => issue.severity === 'error'),

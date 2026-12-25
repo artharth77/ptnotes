@@ -1,4 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import {
+  mdiChevronLeft,
+  mdiChevronRight,
+  mdiContentSaveOutline,
+  mdiTrashCanOutline,
+  mdiPageFirst,
+  mdiPageLast,
+  mdiPlus,
+  mdiRestore
+} from '@mdi/js'
 import type {
   DatabaseCell,
   DatabaseColumn,
@@ -37,9 +47,29 @@ import { useDatabaseStore } from '../store/useDatabaseStore'
 import { friendlyError } from '../errors'
 import { ConfirmModal, Modal } from './Modal'
 import { DropdownSelect } from './DropdownSelect'
+import { MdiIcon } from './MdiIcon'
 
 const PAGE_SIZE = 100
 const OPTION_RELOAD_DEBOUNCE = 120
+
+const USE_TOOLBAR_NAV: Array<{ action: FormButtonAction; title: string; icon: string }> = [
+  { action: 'first', title: 'First record', icon: mdiPageFirst },
+  { action: 'previous', title: 'Previous record', icon: mdiChevronLeft },
+  { action: 'next', title: 'Next record', icon: mdiChevronRight },
+  { action: 'last', title: 'Last record', icon: mdiPageLast }
+]
+
+const USE_TOOLBAR_ACTIONS: Array<{
+  action: FormButtonAction
+  title: string
+  icon: string
+  danger?: boolean
+}> = [
+  { action: 'new', title: 'New record', icon: mdiPlus },
+  { action: 'save', title: 'Save', icon: mdiContentSaveOutline },
+  { action: 'delete', title: 'Delete record', icon: mdiTrashCanOutline, danger: true },
+  { action: 'revert', title: 'Revert changes', icon: mdiRestore }
+]
 
 interface BindingField {
   element: FormBindingElement
@@ -851,14 +881,7 @@ export function FormUse({
     return formStaticOptionsForColumn(column, source)
   }
 
-  function renderOptionState(
-    elementId: string,
-    isLoading: boolean,
-    queryError: string
-  ): React.JSX.Element | null {
-    if (isLoading) {
-      return <div className="db-form-use-option-state loading">Loading options…</div>
-    }
+  function renderOptionState(elementId: string, queryError: string): React.JSX.Element | null {
     if (queryError) {
       return (
         <div className="db-form-use-option-state error">
@@ -974,7 +997,7 @@ export function FormUse({
     const currentKey = optionKeyForRaw(column, raw)
     const options = withUnknownFormOption(optionsForElement(element), currentKey)
     const disabled = saving || loading || isLoading || !!queryError
-    const state = renderOptionState(element.id, isLoading, queryError)
+    const state = renderOptionState(element.id, queryError)
 
     if (element.kind === 'dropdown') {
       return fieldWrapper(
@@ -1135,12 +1158,38 @@ export function FormUse({
 
   return (
     <div className="db-form-use">
-      <div className="db-form-use-top">
-        <span className="db-form-use-hint">
-          {mode === 'new'
-            ? 'New record — empty fields use the column default or NULL.'
-            : 'Edit fields, then use a Save button. Empty optional fields are saved as NULL.'}
-        </span>
+      <div className="db-form-use-toolbar">
+        <div className="db-icon-group">
+          {USE_TOOLBAR_NAV.map((item) => (
+            <button
+              key={item.action}
+              type="button"
+              className="icon-btn"
+              title={item.title}
+              aria-label={item.title}
+              disabled={buttonDisabled(item.action)}
+              onClick={() => handleButton(item.action)}
+            >
+              <MdiIcon path={item.icon} size={16} />
+            </button>
+          ))}
+        </div>
+        <span className="db-toolbar-divider" />
+        <div className="db-icon-group">
+          {USE_TOOLBAR_ACTIONS.map((item) => (
+            <button
+              key={item.action}
+              type="button"
+              className={`icon-btn${item.danger ? ' danger' : ''}`}
+              title={item.title}
+              aria-label={item.title}
+              disabled={buttonDisabled(item.action)}
+              onClick={() => handleButton(item.action)}
+            >
+              <MdiIcon path={item.icon} size={16} />
+            </button>
+          ))}
+        </div>
       </div>
       {(actionError || loadError) && (
         <div className="db-action-error">

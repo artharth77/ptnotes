@@ -567,6 +567,27 @@ function saveFormInPlace(
   return listForms(db)
 }
 
+function renameFormInPlace(db: DatabaseSync, id: string, rawName: string): DatabaseForm[] {
+  const clean = String(id ?? '').trim()
+  if (!clean) throw new Error('Form not found.')
+  if (!formsTableExists(db)) throw new Error('Form not found.')
+  const existing = db
+    .prepare(`SELECT id FROM ${quoteIdent(FORMS_TABLE)} WHERE id = ?`)
+    .get(clean) as unknown as { id?: string } | undefined
+  if (!existing) throw new Error('Form not found.')
+  const name = validateDatabaseIdentifier(String(rawName ?? ''), 'Form name')
+  const duplicate = db
+    .prepare(`SELECT id FROM ${quoteIdent(FORMS_TABLE)} WHERE name = ? COLLATE NOCASE AND id <> ?`)
+    .get(name, clean) as unknown as { id?: string } | undefined
+  if (duplicate) throw new Error(`A form named "${name}" already exists.`)
+  db.prepare(`UPDATE ${quoteIdent(FORMS_TABLE)} SET name = ?, updated_at = ? WHERE id = ?`).run(
+    name,
+    Date.now(),
+    clean
+  )
+  return listForms(db)
+}
+
 function deleteFormInPlace(db: DatabaseSync, id: string): DatabaseForm[] {
   const clean = String(id ?? '').trim()
   if (!clean) throw new Error('Form not found.')
@@ -900,6 +921,7 @@ export function executeDatabaseOp(dbPath: string, op: DatabaseOp): unknown {
     op.kind === 'deleteQuery' ||
     op.kind === 'formsList' ||
     op.kind === 'saveForm' ||
+    op.kind === 'renameForm' ||
     op.kind === 'deleteForm'
   const sqlReadOnly = op.kind === 'sql' && !isPotentiallyWriteSql(op.sql)
   const readOnly =
@@ -1042,6 +1064,8 @@ export function executeDatabaseOp(dbPath: string, op: DatabaseOp): unknown {
           return listForms(db)
         case 'saveForm':
           return saveFormInPlace(db, dbId, op.input)
+        case 'renameForm':
+          return renameFormInPlace(db, op.id, op.name)
         case 'deleteForm':
           return deleteFormInPlace(db, op.id)
         case 'formOptionQuery':

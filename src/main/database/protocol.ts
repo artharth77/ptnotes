@@ -31,6 +31,7 @@ export type DatabaseOp =
   | { kind: 'readBlob'; input: DatabaseBlobReadInput }
   | { kind: 'formsList' }
   | { kind: 'saveForm'; input: DatabaseSaveFormInput }
+  | { kind: 'renameForm'; id: string; name: string }
   | { kind: 'deleteForm'; id: string }
   | { kind: 'formOptionQuery'; input: DatabaseFormOptionQueryInput }
 

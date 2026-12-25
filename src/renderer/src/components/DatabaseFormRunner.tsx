@@ -41,6 +41,17 @@ export function FormRunner({ form }: { form: DatabaseForm }): React.JSX.Element 
     name: form.name,
     layout: form.layout
   }))
+  const syncedFormNameRef = useRef(form.name)
+  useEffect(() => {
+    const previousName = syncedFormNameRef.current
+    if (previousName === form.name) return
+    syncedFormNameRef.current = form.name
+    setDraft((previous) =>
+      previous.name === previousName || previous.name.trim() === previousName
+        ? { ...previous, name: form.name }
+        : previous
+    )
+  }, [form.name])
   const [useDirty, setUseDirty] = useState(false)
   const [useStatus, setUseStatus] = useState('')
   const [pendingDesign, setPendingDesign] = useState(false)

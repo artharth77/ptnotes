@@ -383,6 +383,16 @@ export class DatabaseStore {
     return (await runDatabaseOp(path, { kind: 'saveForm', input })) as DatabaseForm[]
   }
 
+  async renameForm(
+    project: string,
+    id: string,
+    formId: string,
+    name: string
+  ): Promise<DatabaseForm[]> {
+    const path = await this.requireDb(project, id)
+    return (await runDatabaseOp(path, { kind: 'renameForm', id: formId, name })) as DatabaseForm[]
+  }
+
   async deleteForm(project: string, id: string, formId: string): Promise<DatabaseForm[]> {
     const path = await this.requireDb(project, id)
     return (await runDatabaseOp(path, { kind: 'deleteForm', id: formId })) as DatabaseForm[]

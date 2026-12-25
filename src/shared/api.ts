@@ -483,6 +483,12 @@ export function createApi(t: Transport) {
         id: string,
         input: DatabaseSaveFormInput
       ): Promise<DatabaseForm[]> => invoke('database:saveForm', project, id, input),
+      renameForm: (
+        project: string,
+        id: string,
+        formId: string,
+        name: string
+      ): Promise<DatabaseForm[]> => invoke('database:renameForm', project, id, formId, name),
       deleteForm: (project: string, id: string, formId: string): Promise<DatabaseForm[]> =>
         invoke('database:deleteForm', project, id, formId),
       runFormOptionQuery: (

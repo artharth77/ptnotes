@@ -13284,7 +13284,7 @@ li.activity-item:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   padding: 0 10px;
   border-bottom: 1px solid var(--border);
   color: var(--text-dim);
@@ -13292,6 +13292,44 @@ li.activity-item:hover {
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
+}
+
+.db-fd-pane-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-fd-pane-toggle {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.db-fd-pane-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.db-fd-pane.is-collapsed {
+  flex: 0 0 32px;
+  height: 32px;
+  min-height: 0;
+}
+
+.db-fd-pane.is-collapsed .db-fd-pane-head {
+  border-bottom: 0;
 }
 
 .db-fd-pane-count {
@@ -13509,12 +13547,6 @@ li.activity-item:hover {
   white-space: nowrap;
 }
 
-.db-fd-el-actions {
-  display: flex;
-  gap: 1px;
-  flex-shrink: 0;
-}
-
 .db-fd-field {
   display: flex;
   flex-direction: column;
@@ -13644,20 +13676,15 @@ li.activity-item:hover {
   background: var(--bg);
 }
 
-.db-fd-stage-toolbar {
+.db-fd-stage-toolbar,
+.db-form-use-toolbar {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 5px 10px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-elev);
-}
-
-.db-fd-toolbar-group {
-  display: flex;
-  align-items: center;
-  gap: 1px;
 }
 
 .db-fd-grid-meta {
@@ -13767,6 +13794,29 @@ li.activity-item:hover {
 
 .db-fd-page.is-armed {
   cursor: crosshair;
+}
+
+.db-fd-page-resize {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-top-left-radius: 4px;
+  background: color-mix(in srgb, var(--bg-elev) 82%, transparent);
+  color: var(--text-faint);
+  cursor: nwse-resize;
+  touch-action: none;
+}
+
+.db-fd-page-resize:hover,
+.db-fd-page-resize.active {
+  background: var(--bg-hover);
+  color: var(--accent);
 }
 
 .db-fd-el {
@@ -13955,18 +14005,6 @@ li.activity-item:hover {
   display: flex;
   flex-direction: column;
   background: var(--bg);
-}
-
-.db-form-use-top {
-  flex: 0 0 auto;
-  padding: 6px 16px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-elev);
-}
-
-.db-form-use-hint {
-  color: var(--text-faint);
-  font-size: 11.5px;
 }
 
 .db-form-use .db-action-error {
@@ -14623,10 +14661,6 @@ li.activity-item:hover {
   min-width: 0;
   font-size: 10.5px;
   line-height: 13px;
-}
-
-.db-form-use-option-state.loading {
-  color: var(--text-faint);
 }
 
 .db-form-use-option-state.error {
