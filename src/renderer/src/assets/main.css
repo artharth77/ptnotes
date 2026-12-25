@@ -1302,8 +1302,20 @@ html[data-vtab-icon-color='color'] .vtabs-btn.active.vtab-files .vtabs-label {
   justify-content: center;
 }
 
+.kanban-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
 .kanban-archived-row {
   padding-left: 10px;
+  user-select: none;
+}
+
+.kanban-archived-row.selected {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .kanban-col-section {

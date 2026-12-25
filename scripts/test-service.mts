@@ -274,6 +274,53 @@ assert.equal(
   'board untouched by archive delete'
 )
 
+// batch archive restore/delete and clear
+const batchA = (await service.createKanbanCard('Work', { title: 'Batch A' })).cards.find(
+  (c) => c.title === 'Batch A'
+)!.id
+const batchB = (await service.createKanbanCard('Work', { title: 'Batch B' })).cards.find(
+  (c) => c.title === 'Batch B'
+)!.id
+const batchC = (await service.createKanbanCard('Work', { title: 'Batch C' })).cards.find(
+  (c) => c.title === 'Batch C'
+)!.id
+await service.archiveKanbanCard('Work', batchA)
+await service.archiveKanbanCard('Work', batchB)
+await service.archiveKanbanCard('Work', batchC)
+await assert.rejects(service.restoreKanbanCards('Work', [batchA, 'nope']), /not found/)
+assert.equal(
+  (await service.loadKanbanArchive('Work')).cards.length,
+  3,
+  'failed batch restore leaves archive unchanged'
+)
+const restoredBatch = await service.restoreKanbanCards('Work', [batchA, batchC])
+assert.equal(restoredBatch.archive.cards.length, 1)
+assert.equal(restoredBatch.archive.cards[0].id, batchB)
+assert.ok(restoredBatch.board.cards.some((c) => c.id === batchA))
+assert.ok(restoredBatch.board.cards.some((c) => c.id === batchC))
+assert.ok(!restoredBatch.board.cards.some((c) => c.id === batchB))
+await assert.rejects(
+  service.deleteArchivedKanbanCards('Work', [batchB, batchA]),
+  /not found/,
+  'a board card is not in the archive'
+)
+assert.equal(
+  (await service.loadKanbanArchive('Work')).cards.length,
+  1,
+  'failed batch delete leaves archive unchanged'
+)
+const deletedBatch = await service.deleteArchivedKanbanCards('Work', [batchB])
+assert.equal(deletedBatch.cards.length, 0)
+await service.archiveKanbanCard('Work', batchA)
+await service.archiveKanbanCard('Work', batchC)
+const clearedArchive = await service.clearKanbanArchive('Work')
+assert.equal(clearedArchive.cards.length, 0)
+assert.deepEqual(
+  await service.loadKanbanArchive('Work'),
+  { version: 1, cards: [] },
+  'cleared archive persisted'
+)
+
 // Legacy TODO.md → kanban migration (simulate a pre-kanban project: no board.json)
 await service.createProject('Migrate')
 await fs.rm(join(ROOT, 'Migrate', 'kanban', 'board.json'), { force: true })

@@ -234,7 +234,10 @@ interface AppState {
   archiveKanbanCard: (cardId: string) => Promise<void>
   archiveKanbanColumn: (columnId: string) => Promise<void>
   restoreKanbanCard: (cardId: string) => Promise<void>
+  restoreKanbanCards: (cardIds: string[]) => Promise<void>
   deleteArchivedKanbanCard: (cardId: string) => Promise<void>
+  deleteArchivedKanbanCards: (cardIds: string[]) => Promise<void>
+  clearKanbanArchive: () => Promise<void>
   setActiveKanbanCard: (id: string | null) => void
   openKanbanEditor: (id: string) => void
   closeKanbanEditor: () => void
@@ -915,21 +918,49 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   async restoreKanbanCard(cardId) {
+    await get().restoreKanbanCards([cardId])
+  },
+
+  async restoreKanbanCards(cardIds) {
     const project = get().activeProject
     if (!project) return
     try {
-      const { board, archive } = await window.ptnotes.kanban.restoreCard(project, cardId)
-      set({ kanban: board, kanbanArchive: archive, kanbanViewingId: null })
+      const { board, archive } = await window.ptnotes.kanban.restoreCards(project, cardIds)
+      const viewing = get().kanbanViewingId
+      set({
+        kanban: board,
+        kanbanArchive: archive,
+        kanbanViewingId: viewing && cardIds.includes(viewing) ? null : viewing
+      })
     } catch {
       await get().refreshKanban()
     }
   },
 
   async deleteArchivedKanbanCard(cardId) {
+    await get().deleteArchivedKanbanCards([cardId])
+  },
+
+  async deleteArchivedKanbanCards(cardIds) {
     const project = get().activeProject
     if (!project) return
     try {
-      const archive = await window.ptnotes.kanban.deleteArchivedCard(project, cardId)
+      const archive = await window.ptnotes.kanban.deleteArchivedCards(project, cardIds)
+      const viewing = get().kanbanViewingId
+      set({
+        kanbanArchive: archive,
+        kanbanViewingId: viewing && cardIds.includes(viewing) ? null : viewing
+      })
+    } catch {
+      await get().refreshKanban()
+    }
+  },
+
+  async clearKanbanArchive() {
+    const project = get().activeProject
+    if (!project) return
+    try {
+      const archive = await window.ptnotes.kanban.clearArchive(project)
       set({ kanbanArchive: archive, kanbanViewingId: null })
     } catch {
       await get().refreshKanban()

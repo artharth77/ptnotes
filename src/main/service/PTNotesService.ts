@@ -2796,20 +2796,35 @@ export class PTNotesService {
   }
 
   async restoreKanbanCard(project: string, cardId: string): Promise<KanbanArchiveMove> {
+    return this.restoreKanbanCards(project, [cardId])
+  }
+
+  async restoreKanbanCards(project: string, cardIds: string[]): Promise<KanbanArchiveMove> {
     return this.withKanbanLock(project, async () => {
+      const ids = new Set(cardIds)
       const archive = await this.loadKanbanArchive(project)
-      const card = archive.cards.find((c) => c.id === cardId)
-      if (!card) throw new Error(`Archived card "${cardId}" not found`)
+      const cards = archive.cards.filter((c) => ids.has(c.id))
+      for (const id of ids) {
+        if (!cards.some((c) => c.id === id)) {
+          throw new Error(`Archived card "${id}" not found`)
+        }
+      }
       const board = await this.readKanban(project)
-      if (board.cards.some((c) => c.id === cardId)) {
-        throw new Error(`Card "${cardId}" already exists on the board`)
+      const boardIds = new Set(board.cards.map((c) => c.id))
+      for (const card of cards) {
+        if (boardIds.has(card.id)) {
+          throw new Error(`Card "${card.id}" already exists on the board`)
+        }
       }
-      archive.cards = archive.cards.filter((c) => c.id !== cardId)
-      if (!board.columns.some((c) => c.id === card.columnId)) {
-        card.columnId = board.columns[0].id
+      archive.cards = archive.cards.filter((c) => !ids.has(c.id))
+      const now = Date.now()
+      for (const card of cards) {
+        if (!board.columns.some((c) => c.id === card.columnId)) {
+          card.columnId = board.columns[0].id
+        }
+        card.updatedAt = now
+        board.cards.push(card)
       }
-      card.updatedAt = Date.now()
-      board.cards.push(card)
       await this.writeKanban(project, board)
       await this.writeKanbanArchive(project, archive)
       return { board, archive }
@@ -2817,13 +2832,26 @@ export class PTNotesService {
   }
 
   async deleteArchivedKanbanCard(project: string, cardId: string): Promise<KanbanArchive> {
+    return this.deleteArchivedKanbanCards(project, [cardId])
+  }
+
+  async deleteArchivedKanbanCards(project: string, cardIds: string[]): Promise<KanbanArchive> {
+    return this.withKanbanLock(project, async () => {
+      const ids = new Set(cardIds)
+      const archive = await this.loadKanbanArchive(project)
+      const archivedIds = new Set(archive.cards.map((c) => c.id))
+      for (const id of ids) {
+        if (!archivedIds.has(id)) throw new Error(`Archived card "${id}" not found`)
+      }
+      archive.cards = archive.cards.filter((c) => !ids.has(c.id))
+      return this.writeKanbanArchive(project, archive)
+    })
+  }
+
+  async clearKanbanArchive(project: string): Promise<KanbanArchive> {
     return this.withKanbanLock(project, async () => {
       const archive = await this.loadKanbanArchive(project)
-      const next = archive.cards.filter((c) => c.id !== cardId)
-      if (next.length === archive.cards.length) {
-        throw new Error(`Archived card "${cardId}" not found`)
-      }
-      archive.cards = next
+      archive.cards = []
       return this.writeKanbanArchive(project, archive)
     })
   }

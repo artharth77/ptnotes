@@ -85,7 +85,18 @@ export function registerKanbanIpc(service: PTNotesService): void {
   rpc.handle('kanban:restoreCard', async (_e: InvokeCtx, project: string, cardId: string) =>
     service.restoreKanbanCard(project, cardId)
   )
+  rpc.handle('kanban:restoreCards', async (_e: InvokeCtx, project: string, cardIds: string[]) =>
+    service.restoreKanbanCards(project, cardIds)
+  )
   rpc.handle('kanban:deleteArchivedCard', async (_e: InvokeCtx, project: string, cardId: string) =>
     service.deleteArchivedKanbanCard(project, cardId)
+  )
+  rpc.handle(
+    'kanban:deleteArchivedCards',
+    async (_e: InvokeCtx, project: string, cardIds: string[]) =>
+      service.deleteArchivedKanbanCards(project, cardIds)
+  )
+  rpc.handle('kanban:clearArchive', async (_e: InvokeCtx, project: string) =>
+    service.clearKanbanArchive(project)
   )
 }
