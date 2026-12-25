@@ -52,6 +52,7 @@ import {
   createFormElement,
   elementBoundColumn,
   elementDisplayName,
+  FORM_BINDING_CONTROL_KINDS,
   FORM_BUTTON_ACTIONS,
   FORM_CELL_PX,
   FORM_ELEMENT_DEFAULT_SIZE,
@@ -229,10 +230,38 @@ function placementFor(
 ): { x: number; y: number; w: number; h: number } {
   const size = FORM_ELEMENT_DEFAULT_SIZE[kind]
   return {
-    x: clamp(cellX - Math.floor(size.w / 2), 0, Math.max(0, page.width - size.w)),
-    y: clamp(cellY - Math.floor(size.h / 2), 0, Math.max(0, page.height - size.h)),
+    x: clamp(cellX, 0, Math.max(0, page.width - size.w)),
+    y: clamp(cellY, 0, Math.max(0, page.height - size.h)),
     ...size
   }
+}
+
+function paletteKindsForColumn(column: DatabaseColumn): FormElementKind[] {
+  const kinds: FormElementKind[] = []
+  if (labelSupportsColumn(column)) kinds.push('label')
+  for (const kind of FORM_BINDING_CONTROL_KINDS) {
+    if (controlSupportsColumn(kind, column)) kinds.push(kind)
+  }
+  return kinds
+}
+
+function placedFormElement(
+  kind: FormElementKind,
+  x: number,
+  y: number,
+  column?: DatabaseColumn
+): FormElement {
+  const created = createFormElement(kind, x, y, newElementId())
+  if (column && created.kind === 'label' && labelSupportsColumn(column)) {
+    return { ...created, props: { ...created.props, column: column.name } }
+  }
+  if (column && isEditableElement(created)) {
+    return {
+      ...created,
+      props: { ...created.props, column: column.name, label: column.name }
+    } as FormElement
+  }
+  return created
 }
 
 function ElementPreview({
@@ -526,9 +555,18 @@ export function FormDesigner({
     y: number
   } | null>(null)
   const [elementMenuPos, setElementMenuPos] = useState<{ x: number; y: number } | null>(null)
+  const [canvasMenu, setCanvasMenu] = useState<{
+    x: number
+    y: number
+    cellX: number
+    cellY: number
+    columnName: string | null
+  } | null>(null)
+  const [canvasMenuPos, setCanvasMenuPos] = useState<{ x: number; y: number } | null>(null)
   const [resizingPage, setResizingPage] = useState(false)
   const panelRef = useRef<HTMLDivElement>(null)
   const elementMenuRef = useRef<HTMLDivElement>(null)
+  const canvasMenuRef = useRef<HTMLDivElement>(null)
   const elementsListRef = useRef<HTMLDivElement>(null)
   const sqlTextareaRef = useRef<HTMLTextAreaElement>(null)
   const layoutRef = useRef(layout)
@@ -550,6 +588,18 @@ export function FormDesigner({
   const atBack = !selected || selectedIndex <= 0
   const atFront = !selected || selectedIndex >= layout.elements.length - 1
   const columns = useMemo(() => table?.columns ?? [], [table])
+  const unboundColumns = useMemo(() => {
+    const bound = new Set<string>()
+    for (const element of layout.elements) {
+      const column = elementBoundColumn(element)
+      if (column) bound.add(column)
+    }
+    return columns.filter((column) => !bound.has(column.name))
+  }, [layout.elements, columns])
+  const canvasMenuColumn = canvasMenu?.columnName
+    ? (columns.find((column) => column.name === canvasMenu.columnName) ?? null)
+    : null
+  const canvasMenuKinds = canvasMenuColumn ? paletteKindsForColumn(canvasMenuColumn) : []
   const errorCount = validation.errors.length
   const warningCount = validation.warnings.length
   const selectedIssues = selected
@@ -602,6 +652,33 @@ export function FormDesigner({
       window.removeEventListener('resize', close)
     }
   }, [elementMenu])
+
+  useLayoutEffect(() => {
+    if (!canvasMenu) return
+    const menu = canvasMenuRef.current
+    if (!menu) return
+    setCanvasMenuPos({
+      x: Math.max(8, Math.min(canvasMenu.x, window.innerWidth - menu.offsetWidth - 8)),
+      y: Math.max(8, Math.min(canvasMenu.y, window.innerHeight - menu.offsetHeight - 8))
+    })
+  }, [canvasMenu])
+
+  useEffect(() => {
+    if (!canvasMenu) return
+    function close(): void {
+      setCanvasMenu(null)
+      setCanvasMenuPos(null)
+    }
+    function onKey(event: KeyboardEvent): void {
+      if (event.key === 'Escape') close()
+    }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('resize', close)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('resize', close)
+    }
+  }, [canvasMenu])
 
   useEffect(() => {
     const nextName = form.name
@@ -784,9 +861,9 @@ export function FormDesigner({
   }, [])
 
   const addElement = useCallback(
-    (kind: FormElementKind, cellX: number, cellY: number) => {
+    (kind: FormElementKind, cellX: number, cellY: number, column?: DatabaseColumn) => {
       const placed = placementFor(kind, cellX, cellY, layoutRef.current.page)
-      const element = createFormElement(kind, placed.x, placed.y, newElementId())
+      const element = placedFormElement(kind, placed.x, placed.y, column)
       updateLayout((previous) => ({ ...previous, elements: [...previous.elements, element] }))
       setSelectedId(element.id)
       setArmedKind(null)
@@ -864,6 +941,7 @@ export function FormDesigner({
   function openElementMenu(event: React.MouseEvent<HTMLDivElement>, id: string): void {
     event.preventDefault()
     event.stopPropagation()
+    closeCanvasMenu()
     setSelectedId(id)
     setElementMenuPos(null)
     setElementMenu({ id, x: event.clientX, y: event.clientY })
@@ -872,6 +950,35 @@ export function FormDesigner({
   function closeElementMenu(): void {
     setElementMenu(null)
     setElementMenuPos(null)
+  }
+
+  function openCanvasMenu(event: React.MouseEvent<HTMLDivElement>): void {
+    if (event.target !== event.currentTarget) return
+    event.preventDefault()
+    event.stopPropagation()
+    closeElementMenu()
+    setArmedKind(null)
+    setSelectedId(null)
+    const cell = cellFromClient(event.clientX, event.clientY, event.currentTarget)
+    setCanvasMenuPos(null)
+    setCanvasMenu({
+      x: event.clientX,
+      y: event.clientY,
+      cellX: cell.x,
+      cellY: cell.y,
+      columnName: null
+    })
+  }
+
+  function closeCanvasMenu(): void {
+    setCanvasMenu(null)
+    setCanvasMenuPos(null)
+  }
+
+  function chooseCanvasKind(kind: FormElementKind): void {
+    if (!canvasMenu || !canvasMenuColumn) return
+    addElement(kind, canvasMenu.cellX, canvasMenu.cellY, canvasMenuColumn)
+    closeCanvasMenu()
   }
 
   function beginInteraction(
@@ -1119,7 +1226,7 @@ export function FormDesigner({
     function onKeyDown(event: KeyboardEvent): void {
       if (event.defaultPrevented) return
       if (document.querySelector('.modal-overlay')) return
-      if (elementMenu) return
+      if (elementMenu || canvasMenu) return
       const mod = event.metaKey || event.ctrlKey
       if (mod && event.key.toLowerCase() === 'z') {
         if (isTypingTarget(event.target)) return
@@ -1166,7 +1273,7 @@ export function FormDesigner({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [selectedId, deleteSelected, updateLayout, undo, redo, elementMenu])
+  }, [selectedId, deleteSelected, updateLayout, undo, redo, elementMenu, canvasMenu])
 
   function updateSelectedElement(
     updater: (element: FormElement) => FormElement,
@@ -2527,6 +2634,7 @@ export function FormDesigner({
                 height: layout.page.height * FORM_CELL_PX
               }}
               onPointerDown={handlePagePointerDown}
+              onContextMenu={openCanvasMenu}
               onDragOver={handleDragOver}
               onDragLeave={handleDragLeave}
               onDrop={handleDrop}
@@ -2703,6 +2811,77 @@ export function FormDesigner({
               </span>
               Delete
             </button>
+          </div>
+        </>
+      )}
+      {canvasMenu && (
+        <>
+          <div
+            className="menu-overlay"
+            onClick={closeCanvasMenu}
+            onContextMenu={(event) => {
+              event.preventDefault()
+              closeCanvasMenu()
+            }}
+          />
+          <div
+            ref={canvasMenuRef}
+            className="note-menu db-fd-canvas-menu"
+            style={{
+              left: canvasMenuPos?.x ?? canvasMenu.x,
+              top: canvasMenuPos?.y ?? canvasMenu.y,
+              visibility: canvasMenuPos ? 'visible' : 'hidden'
+            }}
+            onClick={(event) => event.stopPropagation()}
+          >
+            {canvasMenuColumn ? (
+              <>
+                <div className="db-fd-menu-title">
+                  {canvasMenuColumn.name} · {columnTypeLabel(canvasMenuColumn)}
+                </div>
+                {canvasMenuKinds.length === 0 ? (
+                  <div className="db-fd-menu-empty">No matching controls</div>
+                ) : (
+                  canvasMenuKinds.map((kind) => (
+                    <button
+                      key={kind}
+                      type="button"
+                      className="note-menu-item"
+                      onClick={() => chooseCanvasKind(kind)}
+                    >
+                      <span className="note-menu-icon">
+                        <MdiIcon path={CONTROL_ICONS[kind]} size={16} />
+                      </span>
+                      {FORM_ELEMENT_NAMES[kind]}
+                    </button>
+                  ))
+                )}
+              </>
+            ) : (
+              <>
+                <div className="note-menu-label">Add</div>
+                {unboundColumns.length === 0 ? (
+                  <div className="db-fd-menu-empty">No unbound columns</div>
+                ) : (
+                  unboundColumns.map((column) => (
+                    <button
+                      key={column.name}
+                      type="button"
+                      className="note-menu-item"
+                      onClick={() => {
+                        setCanvasMenuPos(null)
+                        setCanvasMenu((current) =>
+                          current ? { ...current, columnName: column.name } : current
+                        )
+                      }}
+                    >
+                      <span className="db-fd-menu-name">{column.name}</span>
+                      <span className="db-fd-menu-meta">{columnTypeLabel(column)}</span>
+                    </button>
+                  ))
+                )}
+              </>
+            )}
           </div>
         </>
       )}
