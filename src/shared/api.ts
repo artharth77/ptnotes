@@ -206,8 +206,14 @@ export function createApi(t: Transport) {
         invoke('kanban:archiveCard', project, cardId),
       restoreCard: (project: string, cardId: string): Promise<KanbanArchiveMove> =>
         invoke('kanban:restoreCard', project, cardId),
+      restoreCards: (project: string, cardIds: string[]): Promise<KanbanArchiveMove> =>
+        invoke('kanban:restoreCards', project, cardIds),
       deleteArchivedCard: (project: string, cardId: string): Promise<KanbanArchive> =>
-        invoke('kanban:deleteArchivedCard', project, cardId)
+        invoke('kanban:deleteArchivedCard', project, cardId),
+      deleteArchivedCards: (project: string, cardIds: string[]): Promise<KanbanArchive> =>
+        invoke('kanban:deleteArchivedCards', project, cardIds),
+      clearArchive: (project: string): Promise<KanbanArchive> =>
+        invoke('kanban:clearArchive', project)
     },
 
     chat: {
