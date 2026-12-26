@@ -15,7 +15,10 @@ import type {
   ExplorerFolderNode,
   FileEntry,
   GalleryImage,
+  NoteFolder,
   NoteMeta,
+  NoteMoveAnalysis,
+  NoteMoveResult,
   NoteRenameResult,
   NoteSearchMatch,
   PdfInfo,
@@ -55,6 +58,17 @@ import { slugify } from '@shared/slug'
 import { isImageFile } from '@shared/filesExplorer'
 import { extractNoteImageRefs } from '@shared/noteExport'
 import { rewriteNoteLinks } from '@shared/noteLinks'
+import {
+  MAX_NOTE_FOLDER_DEPTH,
+  NOTE_IMAGES_DIR,
+  folderBaseName,
+  folderParent,
+  joinFolderPath,
+  normalizeFolderPath,
+  relativeImageSrc,
+  rewriteNoteImageRefs,
+  validateFolderPath
+} from '@shared/notePaths'
 import {
   applyDependencies,
   countTasks,
@@ -130,6 +144,7 @@ export class PTNotesService {
   private builtinOverridesLoaded = false
   private kanbanLocks = new Map<string, Promise<void>>()
   private noteLocks = new Map<string, Promise<void>>()
+  private noteLocations = new Map<string, Map<string, string>>()
   private plannerLocks = new Map<string, Promise<void>>()
 
   constructor(rootDir?: string, builtinSkillsRoot?: string, settingsStore?: SettingsStore) {
@@ -276,24 +291,17 @@ export class PTNotesService {
     const query = rawQuery.trim()
     const out: NoteSearchMatch[] = []
     if (!query) return out
-    const dir = this.notesDir(project)
-    let entries: string[]
-    try {
-      entries = await fs.readdir(dir)
-    } catch {
-      return out
-    }
+    const entries = await this.scanNoteEntries(project)
     const lowerQuery = query.toLowerCase()
-    const mdEntries = entries.filter((f) => f.endsWith('.md'))
     const MAX_RESULTS = 50
     const MAX_PER_FILE = 5
     const SNIPPET_RADIUS = 30
-    for (const entry of mdEntries) {
+    for (const entry of entries) {
       if (out.length >= MAX_RESULTS) break
-      const id = entry.slice(0, -3)
+      const id = entry.id
       let content: string
       try {
-        content = await fs.readFile(join(dir, entry), 'utf8')
+        content = await fs.readFile(entry.absPath, 'utf8')
       } catch {
         continue
       }
@@ -332,6 +340,7 @@ export class PTNotesService {
         out.push({
           noteId: id,
           name: id,
+          folder: entry.folder,
           snippet,
           line,
           matchStart: snippetPrefix.length + matchStartRel,
@@ -449,8 +458,17 @@ export class PTNotesService {
     return join(this.chatDir(project), `${validateNoteId(sessionId)}.json`)
   }
 
-  private notePath(project: string, noteId: string): string {
+  private rootNotePath(project: string, noteId: string): string {
     return join(this.notesDir(project), `${validateNoteId(noteId)}.md`)
+  }
+
+  /** Absolute path of a note inside a folder (folder '' = notes root). */
+  private notePathIn(project: string, folder: string, noteId: string): string {
+    const safeFolder = validateFolderPath(folder)
+    const dir = safeFolder
+      ? join(this.notesDir(project), ...safeFolder.split('/'))
+      : this.notesDir(project)
+    return join(dir, `${validateNoteId(noteId)}.md`)
   }
 
   private kanbanDir(project: string): string {
@@ -542,7 +560,7 @@ export class PTNotesService {
     const dir = this.projectDir(name)
     await fs.mkdir(join(dir, 'notes'), { recursive: true })
     await this.saveKanban(name, defaultBoard())
-    await fs.writeFile(this.notePath(name, WELCOME_ID), WELCOME_NOTE, 'utf8')
+    await fs.writeFile(this.rootNotePath(name, WELCOME_ID), WELCOME_NOTE, 'utf8')
     await this.addToRegistry(name)
     return { name, path: dir, noteCount: 1, pathExists: true, welcomeCreated: true }
   }
@@ -555,8 +573,8 @@ export class PTNotesService {
       await this.saveKanban(name, defaultBoard())
     }
     let welcomeCreated = false
-    if (!(await this.pathExists(this.notePath(name, WELCOME_ID)))) {
-      await fs.writeFile(this.notePath(name, WELCOME_ID), WELCOME_NOTE, 'utf8')
+    if (!(await this.pathExists(this.rootNotePath(name, WELCOME_ID)))) {
+      await fs.writeFile(this.rootNotePath(name, WELCOME_ID), WELCOME_NOTE, 'utf8')
       welcomeCreated = true
     }
     await this.addToRegistry(name)
@@ -606,39 +624,144 @@ export class PTNotesService {
 
   // ---- Notes ----
 
-  private async countNotes(project: string): Promise<number> {
-    try {
-      const entries = await fs.readdir(this.notesDir(project))
-      return entries.filter((f) => f.endsWith('.md')).length
-    } catch {
-      return 0
+  private async scanNoteEntries(
+    project: string
+  ): Promise<
+    Array<{ id: string; folder: string; absPath: string; updatedAt: number; createdAt: number }>
+  > {
+    const root = this.notesDir(project)
+    const out: Array<{
+      id: string
+      folder: string
+      absPath: string
+      updatedAt: number
+      createdAt: number
+    }> = []
+    const walk = async (dir: string, rel: string, depth: number): Promise<void> => {
+      let entries: Dirent[]
+      try {
+        entries = await fs.readdir(dir, { withFileTypes: true })
+      } catch {
+        return
+      }
+      entries.sort((a, b) => a.name.localeCompare(b.name))
+      for (const entry of entries) {
+        if (entry.name.startsWith('.')) continue
+        if (entry.isDirectory()) {
+          if (!rel && entry.name.toLowerCase() === NOTE_IMAGES_DIR) continue
+          if (depth >= MAX_NOTE_FOLDER_DEPTH) continue
+          await walk(join(dir, entry.name), rel ? `${rel}/${entry.name}` : entry.name, depth + 1)
+          continue
+        }
+        if (!entry.isFile() || !entry.name.endsWith('.md')) continue
+        const id = entry.name.slice(0, -3)
+        if (!id) continue
+        const absPath = join(dir, entry.name)
+        let updatedAt = 0
+        let createdAt = 0
+        try {
+          const st = await fs.stat(absPath)
+          updatedAt = st.mtimeMs
+          createdAt = st.birthtimeMs && st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs
+        } catch {
+          // ignore vanished files
+        }
+        out.push({ id, folder: rel, absPath, updatedAt, createdAt })
+      }
     }
+    await walk(root, '', 0)
+    // Note ids are globally unique; if an external edit creates duplicates, the
+    // root-most / alphabetically first file wins deterministically.
+    const seen = new Set<string>()
+    const unique: typeof out = []
+    for (const entry of out) {
+      if (seen.has(entry.id)) continue
+      seen.add(entry.id)
+      unique.push(entry)
+    }
+    return unique
+  }
+
+  private async scanFolders(project: string): Promise<string[]> {
+    const root = this.notesDir(project)
+    const out: string[] = []
+    const walk = async (dir: string, rel: string, depth: number): Promise<void> => {
+      let entries: Dirent[]
+      try {
+        entries = await fs.readdir(dir, { withFileTypes: true })
+      } catch {
+        return
+      }
+      entries.sort((a, b) => a.name.localeCompare(b.name))
+      for (const entry of entries) {
+        if (entry.name.startsWith('.') || !entry.isDirectory()) continue
+        if (!rel && entry.name.toLowerCase() === NOTE_IMAGES_DIR) continue
+        if (depth >= MAX_NOTE_FOLDER_DEPTH) continue
+        const path = rel ? `${rel}/${entry.name}` : entry.name
+        out.push(path)
+        await walk(join(dir, entry.name), path, depth + 1)
+      }
+    }
+    await walk(root, '', 0)
+    return out
+  }
+
+  private setCachedLocation(project: string, id: string, folder: string): void {
+    let index = this.noteLocations.get(project)
+    if (!index) {
+      index = new Map()
+      this.noteLocations.set(project, index)
+    }
+    index.set(id, normalizeFolderPath(folder))
+  }
+
+  private async refreshNoteIndex(project: string): Promise<Map<string, string>> {
+    const entries = await this.scanNoteEntries(project)
+    const index = new Map<string, string>()
+    for (const entry of entries) index.set(entry.id, entry.folder)
+    this.noteLocations.set(project, index)
+    return index
+  }
+
+  /** Locate a note file inside whichever folder currently holds it. */
+  private async locateNote(
+    project: string,
+    noteId: string
+  ): Promise<{ id: string; folder: string; absPath: string } | null> {
+    const safeId = validateNoteId(noteId)
+    let index = this.noteLocations.get(project)
+    if (index?.has(safeId)) {
+      const folder = index.get(safeId) ?? ''
+      const absPath = this.notePathIn(project, folder, safeId)
+      try {
+        await fs.access(absPath)
+        return { id: safeId, folder, absPath }
+      } catch {
+        // stale cache — rescan below
+      }
+    }
+    index = await this.refreshNoteIndex(project)
+    if (!index.has(safeId)) return null
+    const folder = index.get(safeId) ?? ''
+    return { id: safeId, folder, absPath: this.notePathIn(project, folder, safeId) }
+  }
+
+  private async countNotes(project: string): Promise<number> {
+    return (await this.scanNoteEntries(project)).length
   }
 
   async listNotes(project: string): Promise<NoteMeta[]> {
-    const dir = this.notesDir(project)
-    let entries: string[]
-    try {
-      entries = await fs.readdir(dir)
-    } catch {
-      return []
-    }
+    const entries = await this.scanNoteEntries(project)
     const meta = await this.loadNotesMeta(project)
     const metaDirty: Record<string, { createdAt?: number; starred?: boolean }> = { ...meta }
     let dirty = false
     const notes: NoteMeta[] = []
+    const index = new Map<string, string>()
     for (const entry of entries) {
-      if (!entry.endsWith('.md')) continue
-      const id = entry.slice(0, -3)
-      let updatedAt = 0
-      let createdAt = 0
-      try {
-        const st = await fs.stat(join(dir, entry))
-        updatedAt = st.mtimeMs
-        createdAt = st.birthtimeMs && st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs
-      } catch {
-        // ignore
-      }
+      const id = entry.id
+      index.set(id, entry.folder)
+      let createdAt = entry.createdAt
+      let updatedAt = entry.updatedAt
       const stored = metaDirty[id]
       if (stored?.createdAt && stored.createdAt > 0) {
         createdAt = stored.createdAt
@@ -648,19 +771,82 @@ export class PTNotesService {
       } else {
         createdAt = updatedAt
       }
+      if (!updatedAt) updatedAt = createdAt
       const starred = !!(stored && stored.starred)
-      notes.push({ id, name: id, updatedAt, createdAt, starred })
+      notes.push({ id, name: id, folder: entry.folder, updatedAt, createdAt, starred })
     }
+    this.noteLocations.set(project, index)
     if (dirty) {
       await this.saveNotesMeta(project, metaDirty).catch(() => {})
     }
-    notes.sort((a, b) => a.name.localeCompare(b.name))
+    notes.sort((a, b) => a.name.localeCompare(b.name) || a.folder.localeCompare(b.folder))
     return notes
   }
 
+  async listFolders(project: string): Promise<NoteFolder[]> {
+    const paths = await this.scanFolders(project)
+    return paths.map((path) => ({
+      path,
+      name: folderBaseName(path),
+      parent: folderParent(path)
+    }))
+  }
+
+  async createFolder(project: string, parent: string, name: string): Promise<NoteFolder[]> {
+    return this.withNoteLock(project, async () => {
+      const path = joinFolderPath(parent, name)
+      const abs = join(this.notesDir(project), ...path.split('/'))
+      if (await this.pathExists(abs)) throw new Error(`Folder "${path}" already exists`)
+      await fs.mkdir(abs, { recursive: true })
+      return this.listFolders(project)
+    })
+  }
+
+  async renameFolder(project: string, folder: string, newName: string): Promise<NoteFolder[]> {
+    return this.withNoteLock(project, async () => {
+      const oldPath = validateFolderPath(folder)
+      if (!oldPath) throw new Error('Cannot rename the notes root')
+      const newPath = joinFolderPath(folderParent(oldPath), newName)
+      if (newPath === oldPath) return this.listFolders(project)
+      const oldAbs = join(this.notesDir(project), ...oldPath.split('/'))
+      const newAbs = join(this.notesDir(project), ...newPath.split('/'))
+      if (await this.pathExists(newAbs)) throw new Error(`Folder "${newPath}" already exists`)
+      await fs.rename(oldAbs, newAbs)
+      await this.refreshNoteIndex(project)
+      return this.listFolders(project)
+    })
+  }
+
+  async deleteFolder(project: string, folder: string): Promise<void> {
+    return this.withNoteLock(project, async () => {
+      const safeFolder = validateFolderPath(folder)
+      if (!safeFolder) throw new Error('Cannot delete the notes root')
+      const entries = await this.scanNoteEntries(project)
+      const removedIds = entries
+        .filter((e) => e.folder === safeFolder || e.folder.startsWith(`${safeFolder}/`))
+        .map((e) => e.id)
+      const abs = join(this.notesDir(project), ...safeFolder.split('/'))
+      await fs.rm(abs, { recursive: true, force: true })
+      if (removedIds.length) {
+        const meta = await this.loadNotesMeta(project)
+        let changed = false
+        for (const id of removedIds) {
+          if (meta[id]) {
+            delete meta[id]
+            changed = true
+          }
+        }
+        if (changed) await this.saveNotesMeta(project, meta)
+      }
+      await this.refreshNoteIndex(project)
+    })
+  }
+
   async readNote(project: string, noteId: string): Promise<string> {
+    const located = await this.locateNote(project, noteId)
+    if (!located) return ''
     try {
-      return await fs.readFile(this.notePath(project, noteId), 'utf8')
+      return await fs.readFile(located.absPath, 'utf8')
     } catch {
       return ''
     }
@@ -668,19 +854,16 @@ export class PTNotesService {
 
   /**
    * Export payload for a note: the markdown alone, or a zip holding it plus
-   * every existing gallery image (`images/...`) it references.
+   * every existing gallery image it references.
    */
   async buildNoteExport(project: string, noteId: string): Promise<NoteExportPayload> {
     const safeId = validateNoteId(noteId)
-    let markdown: string
-    try {
-      markdown = await fs.readFile(this.notePath(project, safeId), 'utf8')
-    } catch {
-      throw new Error(`Note "${safeId}" not found`)
-    }
+    const located = await this.locateNote(project, safeId)
+    if (!located) throw new Error(`Note "${safeId}" not found`)
+    const markdown = await fs.readFile(located.absPath, 'utf8')
     const notesDir = this.notesDir(project)
     const images: { ref: string; data: Buffer }[] = []
-    for (const ref of extractNoteImageRefs(markdown)) {
+    for (const ref of extractNoteImageRefs(markdown, located.folder)) {
       const abs = resolve(notesDir, ref)
       if (!isInside(notesDir, abs) || !isImageFile(abs)) continue
       const stat = await fs.stat(abs).catch(() => null)
@@ -695,7 +878,10 @@ export class PTNotesService {
       }
     }
     const zip = new JSZip()
-    zip.file(`${safeId}.md`, markdown)
+    const flatMarkdown = located.folder
+      ? rewriteNoteImageRefs(markdown, located.folder, '')
+      : markdown
+    zip.file(`${safeId}.md`, flatMarkdown)
     for (const image of images) zip.file(image.ref, image.data)
     const data = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
     return { data, fileName: `${safeId}.zip`, mime: 'application/zip' }
@@ -724,19 +910,31 @@ export class PTNotesService {
   }
 
   private async writeNote(project: string, noteId: string, content: string): Promise<void> {
-    await this.atomicWrite(this.notePath(project, noteId), content)
+    const located = await this.locateNote(project, noteId)
+    const safeId = validateNoteId(noteId)
+    if (located) {
+      await this.atomicWrite(located.absPath, content)
+      return
+    }
+    await fs.mkdir(this.notesDir(project), { recursive: true })
+    await this.atomicWrite(this.rootNotePath(project, safeId), content)
+    this.setCachedLocation(project, safeId, '')
   }
 
-  async createNote(project: string, title: string): Promise<NoteMeta> {
+  async createNote(project: string, title: string, folder = ''): Promise<NoteMeta> {
     return this.withNoteLock(project, async () => {
+      const safeFolder = validateFolderPath(folder)
       const base = slugify(title)
       const id = await this.uniqueNoteId(project, base)
       const now = Date.now()
-      await this.atomicWrite(this.notePath(project, id), `# ${id}\n\n`)
+      const target = this.notePathIn(project, safeFolder, id)
+      await fs.mkdir(join(target, '..'), { recursive: true })
+      await this.atomicWrite(target, `# ${id}\n\n`)
       const meta = await this.loadNotesMeta(project)
       meta[id] = { ...(meta[id] ?? {}), createdAt: now, starred: false }
       await this.saveNotesMeta(project, meta)
-      return { id, name: id, updatedAt: now, createdAt: now, starred: false }
+      this.setCachedLocation(project, id, safeFolder)
+      return { id, name: id, folder: safeFolder, updatedAt: now, createdAt: now, starred: false }
     })
   }
 
@@ -744,13 +942,30 @@ export class PTNotesService {
   async upsertNote(
     project: string,
     noteId: string,
-    content: string
+    content: string,
+    folder = ''
   ): Promise<{ id: string; action: 'created' | 'updated' }> {
     return this.withNoteLock(project, async () => {
-      const path = this.notePath(project, noteId)
-      const action = (await this.pathExists(path)) ? ('updated' as const) : ('created' as const)
-      await this.atomicWrite(path, content)
-      return { id: noteId, action }
+      const safeId = validateNoteId(noteId)
+      const safeFolder = validateFolderPath(folder)
+      const located = await this.locateNote(project, safeId)
+      const target = located ? located.absPath : this.notePathIn(project, safeFolder, safeId)
+      const action = located ? ('updated' as const) : ('created' as const)
+      if (!located) await fs.mkdir(join(target, '..'), { recursive: true })
+      await this.atomicWrite(target, content)
+      if (!located) {
+        this.setCachedLocation(project, safeId, safeFolder)
+        const meta = await this.loadNotesMeta(project)
+        if (!meta[safeId]?.createdAt) {
+          meta[safeId] = {
+            ...(meta[safeId] ?? {}),
+            createdAt: Date.now(),
+            starred: !!meta[safeId]?.starred
+          }
+          await this.saveNotesMeta(project, meta)
+        }
+      }
+      return { id: safeId, action }
     })
   }
 
@@ -764,21 +979,25 @@ export class PTNotesService {
     fn: (raw: string) => string | null
   ): Promise<void> {
     return this.withNoteLock(project, async () => {
-      const path = this.notePath(project, noteId)
-      if (!(await this.pathExists(path))) throw new Error(`Note "${noteId}" not found`)
-      const raw = await fs.readFile(path, 'utf8')
+      const located = await this.locateNote(project, noteId)
+      if (!located) throw new Error(`Note "${noteId}" not found`)
+      const raw = await fs.readFile(located.absPath, 'utf8')
       const out = fn(raw)
-      if (out !== null && out !== raw) await this.atomicWrite(path, out)
+      if (out !== null && out !== raw) await this.atomicWrite(located.absPath, out)
     })
   }
 
   async renameNote(project: string, noteId: string, newTitle: string): Promise<NoteRenameResult> {
     return this.withNoteLock(project, async () => {
       const safeId = validateNoteId(noteId)
+      const located = await this.locateNote(project, safeId)
+      if (!located) throw new Error(`Note "${safeId}" not found`)
       const base = slugify(newTitle)
       const newId = await this.uniqueNoteId(project, base, safeId)
-      await fs.rename(this.notePath(project, safeId), this.notePath(project, newId))
+      const targetPath = this.notePathIn(project, located.folder, newId)
+      await fs.rename(located.absPath, targetPath)
       const updated = await this.rewriteNoteReferences(project, safeId, newId)
+      this.noteLocations.get(project)?.delete(safeId)
       const now = Date.now()
       let createdAt = now
       let starred = false
@@ -791,9 +1010,120 @@ export class PTNotesService {
       }
       meta[newId] = { createdAt, starred }
       await this.saveNotesMeta(project, meta)
+      this.setCachedLocation(project, newId, located.folder)
+      let updatedAt = now
+      try {
+        updatedAt = (await fs.stat(targetPath)).mtimeMs || now
+      } catch {
+        // ignore
+      }
       return {
-        note: { id: newId, name: newId, updatedAt: now, createdAt, starred },
+        note: { id: newId, name: newId, folder: located.folder, updatedAt, createdAt, starred },
         updated
+      }
+    })
+  }
+
+  /** Analyze what a note move would update (image links inside the moved note). */
+  async analyzeNoteMove(
+    project: string,
+    noteId: string,
+    toFolder: string
+  ): Promise<NoteMoveAnalysis> {
+    const safeId = validateNoteId(noteId)
+    const safeTo = validateFolderPath(toFolder)
+    const located = await this.locateNote(project, safeId)
+    if (!located) throw new Error(`Note "${safeId}" not found`)
+    const raw = await fs.readFile(located.absPath, 'utf8')
+    const imageLinks: { from: string; to: string }[] = []
+    for (const ref of extractNoteImageRefs(raw, located.folder)) {
+      const from = relativeImageSrc(located.folder, ref)
+      const to = relativeImageSrc(safeTo, ref)
+      if (from !== to) imageLinks.push({ from, to })
+    }
+    const meta = await this.loadNotesMeta(project)
+    const movedNote: NoteMeta = {
+      id: located.id,
+      name: located.id,
+      folder: located.folder,
+      updatedAt: 0,
+      createdAt: meta[located.id]?.createdAt ?? 0,
+      starred: !!meta[located.id]?.starred
+    }
+    try {
+      const st = await fs.stat(located.absPath)
+      movedNote.updatedAt = st.mtimeMs
+      if (!movedNote.createdAt) movedNote.createdAt = st.birthtimeMs || st.mtimeMs
+    } catch {
+      // ignore
+    }
+    return { note: movedNote, toFolder: safeTo, imageLinks }
+  }
+
+  async moveNote(
+    project: string,
+    noteId: string,
+    toFolder: string,
+    options?: { update?: boolean }
+  ): Promise<NoteMoveResult> {
+    return this.withNoteLock(project, async () => {
+      const safeId = validateNoteId(noteId)
+      const safeTo = validateFolderPath(toFolder)
+      const located = await this.locateNote(project, safeId)
+      if (!located) throw new Error(`Note "${safeId}" not found`)
+      const oldFolder = located.folder
+      const update = options?.update !== false
+      if (oldFolder === safeTo) {
+        const meta = await this.loadNotesMeta(project)
+        const st = await fs.stat(located.absPath).catch(() => null)
+        return {
+          note: {
+            id: safeId,
+            name: safeId,
+            folder: oldFolder,
+            updatedAt: st?.mtimeMs ?? 0,
+            createdAt: meta[safeId]?.createdAt ?? 0,
+            starred: !!meta[safeId]?.starred
+          },
+          updated: [],
+          imagesUpdated: 0
+        }
+      }
+      const destPath = this.notePathIn(project, safeTo, safeId)
+      if (await this.pathExists(destPath)) {
+        throw new Error(`A note named "${safeId}" already exists in that folder`)
+      }
+      await fs.mkdir(join(destPath, '..'), { recursive: true })
+      const rawMoved = await fs.readFile(located.absPath, 'utf8')
+      await fs.rename(located.absPath, destPath)
+      const updated: string[] = []
+      let imagesUpdated = 0
+      if (update) {
+        // Only the moved note's relative image paths depend on folder depth.
+        // Note references resolve globally by unique note id, so they stay as-is.
+        const movedNext = rewriteNoteImageRefs(rawMoved, oldFolder, safeTo, oldFolder)
+        if (movedNext !== rawMoved) {
+          imagesUpdated = extractNoteImageRefs(rawMoved, oldFolder).filter(
+            (ref) => relativeImageSrc(oldFolder, ref) !== relativeImageSrc(safeTo, ref)
+          ).length
+          await this.atomicWrite(destPath, movedNext)
+          updated.push(safeId)
+        }
+      }
+      this.setCachedLocation(project, safeId, safeTo)
+      const meta = await this.loadNotesMeta(project)
+      const st = await fs.stat(destPath).catch(() => null)
+      return {
+        note: {
+          id: safeId,
+          name: safeId,
+          folder: safeTo,
+          updatedAt: st?.mtimeMs ?? Date.now(),
+          createdAt: meta[safeId]?.createdAt ?? (st?.birthtimeMs || Date.now()),
+          starred: !!meta[safeId]?.starred
+        },
+        updated,
+        imagesUpdated
       }
     })
   }
@@ -804,27 +1134,19 @@ export class PTNotesService {
     oldId: string,
     newId: string
   ): Promise<string[]> {
-    const dir = this.notesDir(project)
-    let entries: string[]
-    try {
-      entries = await fs.readdir(dir)
-    } catch {
-      return []
-    }
+    const entries = await this.scanNoteEntries(project)
     const updated: string[] = []
     for (const entry of entries) {
-      if (!entry.endsWith('.md')) continue
-      const path = join(dir, entry)
       let content: string
       try {
-        content = await fs.readFile(path, 'utf8')
+        content = await fs.readFile(entry.absPath, 'utf8')
       } catch {
         continue
       }
       const next = rewriteNoteLinks(content, oldId, newId)
       if (next === content) continue
-      await this.atomicWrite(path, next)
-      updated.push(entry.slice(0, -3))
+      await this.atomicWrite(entry.absPath, next)
+      updated.push(entry.id)
     }
     return updated
   }
@@ -832,7 +1154,10 @@ export class PTNotesService {
   async deleteNote(project: string, noteId: string): Promise<void> {
     return this.withNoteLock(project, async () => {
       const safeId = validateNoteId(noteId)
-      await fs.unlink(this.notePath(project, safeId)).catch(() => {})
+      const located = await this.locateNote(project, safeId)
+      if (located) await fs.unlink(located.absPath).catch(() => {})
+      const index = this.noteLocations.get(project)
+      if (index) index.delete(safeId)
       const meta = await this.loadNotesMeta(project)
       if (meta[safeId]) {
         delete meta[safeId]
@@ -842,7 +1167,8 @@ export class PTNotesService {
   }
 
   async revealNoteInFolder(project: string, noteId: string): Promise<void> {
-    getPlatform().reveal(this.notePath(project, noteId))
+    const located = await this.locateNote(project, noteId)
+    if (located) getPlatform().reveal(located.absPath)
   }
 
   async revealScheduleInFolder(project: string, id: string): Promise<void> {
@@ -2120,15 +2446,13 @@ export class PTNotesService {
   }
 
   private async uniqueNoteId(project: string, base: string, exclude?: string): Promise<string> {
+    const entries = await this.scanNoteEntries(project)
+    const taken = new Set(entries.map((e) => e.id))
     let candidate = base
     let i = 2
     while (true) {
       if (candidate === exclude) return candidate
-      const exists = await fs
-        .access(this.notePath(project, candidate))
-        .then(() => true)
-        .catch(() => false)
-      if (!exists) return candidate
+      if (!taken.has(candidate)) return candidate
       candidate = `${base}-${i++}`
     }
   }

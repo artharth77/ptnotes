@@ -20,6 +20,7 @@ import {
   type KanbanCardComment,
   type KanbanPriority
 } from '@shared/kanban'
+import { resolveNoteByName } from '@shared/noteLinks'
 import { slugify } from '@shared/slug'
 
 interface AttrDraft {
@@ -510,10 +511,7 @@ export function KanbanCardModal(): React.JSX.Element {
     if (target.kind === 'note') {
       const q = target.ref.trim()
       if (!q) return
-      const note =
-        notes.find((n) => n.id === q) ??
-        notes.find((n) => n.name === q) ??
-        notes.find((n) => n.name.includes(q))
+      const note = notes.find((n) => n.id === q) ?? resolveNoteByName(notes, q, { substring: true })
       if (!note) return
       close()
       void selectNote(note.id).then(() => setTab('notes'))

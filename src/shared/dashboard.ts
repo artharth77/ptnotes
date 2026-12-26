@@ -61,6 +61,7 @@ export interface PlannerHealth {
 export interface RecentNote {
   id: string
   name: string
+  folder: string
   updatedAt: number
   createdAt: number
   starred: boolean
@@ -376,6 +377,7 @@ export function buildRecentNotes(list: NoteMeta[], limit = 5): RecentNote[] {
     .map((m) => ({
       id: m.id,
       name: m.name,
+      folder: m.folder,
       updatedAt: m.updatedAt,
       createdAt: m.createdAt,
       starred: m.starred
@@ -395,7 +397,7 @@ export function buildActivityFromDates(
     items.push({
       kind: 'note',
       name: n.name,
-      path: `notes/${n.id}.md`,
+      path: `notes/${n.folder ? `${n.folder}/` : ''}${n.id}.md`,
       updatedAt: n.updatedAt,
       detail: `Note`
     })

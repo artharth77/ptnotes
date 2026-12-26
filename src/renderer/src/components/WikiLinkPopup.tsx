@@ -74,7 +74,10 @@ export function WikiLinkPopup({
             <span className="mention-icon">
               <MdiIcon path={NOTE_LINK_ICON} size={16} />
             </span>
-            {note.name}
+            <span className="mention-main">
+              <span className="mention-title">{note.name}</span>
+              {note.folder && <span className="mention-sub">{note.folder}</span>}
+            </span>
           </div>
         ))
       )}

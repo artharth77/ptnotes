@@ -1,3 +1,4 @@
+import { resolveImageGalleryPath } from '@shared/notePaths'
 import { isWebUi } from '../uiMode'
 
 /** Turn a legacy `ptfile://local/…` URL back into an absolute path. */
@@ -18,10 +19,12 @@ export function ptFileUrl(absPath: string): string {
 
 /**
  * Resolve a markdown image src to a URL the renderer can load. Absolute local
- * paths go through the `ptfile://` protocol (or `/api/file` in the web UI);
- * relative paths (e.g. gallery images) resolve against `<project>/notes/`.
+ * paths go through the `ptfile://` protocol (or `/api/file` in the web UI).
+ * Relative gallery paths resolve from the owning note's folder (e.g.
+ * `../images/x.png` for a note in `sub/`); non-note contexts fall back to the
+ * notes root.
  */
-export function resolveImageSrc(src: string, projectPath: string | null): string {
+export function resolveImageSrc(src: string, projectPath: string | null, noteFolder = ''): string {
   if (!src) return src
   if (/^(https?|data):/i.test(src)) return src
   if (/^ptfile:/i.test(src)) return isWebUi() ? ptFileUrl(fromPtFileUrl(src)) : src
@@ -29,7 +32,8 @@ export function resolveImageSrc(src: string, projectPath: string | null): string
   if (src.startsWith('/')) return ptFileUrl(src)
   if (projectPath) {
     const base = `${projectPath.replace(/\\/g, '/').replace(/\/$/, '')}/notes`
-    return ptFileUrl(`${base}/${src.replace(/^\.\//, '')}`)
+    const gallery = resolveImageGalleryPath(noteFolder, src)
+    return ptFileUrl(`${base}/${gallery ?? src.replace(/^\.\//, '')}`)
   }
   return src
 }
@@ -37,13 +41,18 @@ export function resolveImageSrc(src: string, projectPath: string | null): string
 /**
  * Source the main process can read for a clipboard copy: a URL/data URI, a
  * `ptfile://` URL, or an absolute local path (gallery-relative markdown srcs
- * resolve to `<project>/notes/<src>`).
+ * resolve from the note folder, falling back to `<project>/notes/<src>`).
  */
-export function imageClipboardSource(src: string, projectPath: string | null): string | null {
+export function imageClipboardSource(
+  src: string,
+  projectPath: string | null,
+  noteFolder = ''
+): string | null {
   if (!src) return null
   if (/^(https?|data|ptfile):/i.test(src)) return src
   if (/^[a-zA-Z]:/.test(src) || src.startsWith('/')) return src
   if (!projectPath) return null
   const base = `${projectPath.replace(/\\/g, '/').replace(/\/$/, '')}/notes`
-  return `${base}/${src.replace(/^\.\//, '')}`
+  const gallery = resolveImageGalleryPath(noteFolder, src)
+  return `${base}/${gallery ?? src.replace(/^\.\//, '')}`
 }
