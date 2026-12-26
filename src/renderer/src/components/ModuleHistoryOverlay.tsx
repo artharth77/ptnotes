@@ -8,6 +8,7 @@ import { STATUS_LABELS, TOOL_STATE_LABELS, toolDisplayState } from './moduleStat
 import { splitContent } from './chatContent'
 import { AssistantBubble, ThinkBox, UserBubble } from './chatBubbles'
 import type { ModuleChatMessage, ModuleRun, ToolCallInfo } from '@shared/types'
+import { resolveNoteByName } from '@shared/noteLinks'
 
 function noteIdFromToolCall(name: string, result?: string): string | null {
   if (name !== 'create_note' && name !== 'update_note') return null
@@ -162,8 +163,7 @@ function ModuleHistoryPanel({
     .join('\n')
 
   async function openNote(noteName: string): Promise<void> {
-    const note =
-      notes.find((n) => n.name === noteName) ?? notes.find((n) => n.name.includes(noteName))
+    const note = resolveNoteByName(notes, noteName, { substring: true })
     if (!note) return
     await selectNote(note.id)
     setTab('notes')

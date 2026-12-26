@@ -3,6 +3,7 @@ import { randomBytes } from 'crypto'
 import { duckDuckGoSearch } from './search/duckduckgo'
 import { fetchWebPage } from './search/webFetch'
 import { slugify } from '@shared/slug'
+import { slugifyFolderPath } from '@shared/notePaths'
 import { kanbanSecretToken, secretIdFromToken, secretToken } from '@shared/secrets'
 import { readFileAsText, parseWorkbookQuery } from './reader'
 import {
@@ -121,12 +122,25 @@ function attributesForAi(
   return out
 }
 
-function findNote(
-  notes: { id: string; name: string }[],
+function findNote<T extends { id: string; name: string; folder?: string }>(
+  notes: T[],
   title: string
-): { id: string; name: string } | undefined {
-  const slug = slugify(title)
-  const raw = title.toLowerCase()
+): T | undefined {
+  const rawTitle = title.trim().replace(/\\/g, '/')
+  const at = rawTitle.lastIndexOf('/')
+  const folder = at >= 0 ? slugifyFolderPath(rawTitle.slice(0, at)) : ''
+  const baseRaw = (at >= 0 ? rawTitle.slice(at + 1) : rawTitle).trim()
+  const slug = slugify(baseRaw)
+  const raw = baseRaw.toLowerCase()
+  const inFolder = (n: T): boolean => !folder || (n.folder ?? '').toLowerCase() === folder
+  if (folder) {
+    const scoped = notes.filter(inFolder)
+    const hit =
+      scoped.find((n) => n.name === slug) ??
+      scoped.find((n) => n.name.toLowerCase() === raw) ??
+      scoped.find((n) => n.name.toLowerCase().includes(raw))
+    if (hit) return hit
+  }
   return (
     notes.find((n) => n.name === slug) ??
     notes.find((n) => n.name.toLowerCase() === raw) ??
@@ -447,8 +461,16 @@ export const tools: PTTool[] = [
         parameters: {
           type: 'object',
           properties: {
-            title: { type: 'string', description: 'Title of the note' },
-            content: { type: 'string', description: 'Markdown content of the note' }
+            title: {
+              type: 'string',
+              description: 'Title of the note. May be folder-qualified as "folder/name".'
+            },
+            content: { type: 'string', description: 'Markdown content of the note' },
+            folder: {
+              type: 'string',
+              description:
+                'Optional folder path (nested folders as "a/b"). Required to create a note outside the root folder when the title is not folder-qualified.'
+            }
           },
           required: ['title', 'content']
         }
@@ -456,12 +478,32 @@ export const tools: PTTool[] = [
     },
     async execute(args, ctx) {
       const project = projectOf(args, ctx)
-      const title = String(args.title ?? '')
+      const rawTitle = String(args.title ?? '')
+        .trim()
+        .replace(/\\/g, '/')
+      const explicitFolder = String(args.folder ?? '').trim()
+      const slash = rawTitle.lastIndexOf('/')
+      const title = slash >= 0 ? rawTitle.slice(slash + 1) : rawTitle
+      const folder = slugifyFolderPath(
+        explicitFolder || (slash >= 0 ? rawTitle.slice(0, slash) : '')
+      )
       const content = String(args.content ?? '')
       const existing = await ctx.service.listNotes(project)
-      const found = findNote(existing, title)
-      const res = await ctx.service.upsertNote(project, found?.id ?? slugify(title), content)
-      return JSON.stringify({ ok: true, action: res.action, note: res.id, project })
+      const found =
+        findNote(existing, folder ? `${folder}/${title}` : title) ?? findNote(existing, title)
+      const res = await ctx.service.upsertNote(
+        project,
+        found?.id ?? slugify(title),
+        content,
+        found?.folder ?? folder
+      )
+      return JSON.stringify({
+        ok: true,
+        action: res.action,
+        note: found?.folder || folder ? `${found?.folder ?? folder}/${res.id}` : res.id,
+        folder: found?.folder ?? folder,
+        project
+      })
     }
   },
   {
@@ -679,16 +721,23 @@ export const tools: PTTool[] = [
       const project = projectOf(args, ctx)
       const query = String(args.query ?? '').trim()
       const notes = await ctx.service.listNotes(project)
+      const refOf = (n: { name: string; folder?: string }): string =>
+        n.folder ? `${n.folder}/${n.name}` : n.name
       if (!query) {
-        return JSON.stringify({ ok: true, project, notes: notes.map((n) => n.name) })
+        return JSON.stringify({ ok: true, project, notes: notes.map(refOf) })
       }
       const q = query.toLowerCase()
       const words = q.split(/\s+/).filter(Boolean)
-      const matches: { name: string; snippet?: string }[] = []
+      const matches: { name: string; folder: string; snippet?: string }[] = []
       for (const n of notes) {
         const name = n.name.toLowerCase()
-        if (name.includes(q) || words.some((w) => name.includes(w))) {
-          matches.push({ name: n.name })
+        const folder = (n.folder ?? '').toLowerCase()
+        if (
+          name.includes(q) ||
+          folder.includes(q) ||
+          words.some((w) => name.includes(w) || folder.includes(w))
+        ) {
+          matches.push({ name: n.name, folder: n.folder ?? '' })
           continue
         }
         const content = await ctx.service.readNote(project, n.id)
@@ -708,7 +757,7 @@ export const tools: PTTool[] = [
           .slice(start, start + 200)
           .replace(/\s+/g, ' ')
           .trim()
-        matches.push({ name: n.name, snippet: snippet || undefined })
+        matches.push({ name: n.name, folder: n.folder ?? '', snippet: snippet || undefined })
       }
       return JSON.stringify({
         ok: true,
@@ -945,7 +994,7 @@ export const tools: PTTool[] = [
       const existing = await ctx.service.listNotes(project)
       const found = titles
         .map((t) => findNote(existing, t))
-        .filter((n): n is { id: string; name: string } => !!n)
+        .filter((n): n is NonNullable<typeof n> => !!n)
       if (found.length === 0) {
         return JSON.stringify({
           ok: false,

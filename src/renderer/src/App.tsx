@@ -257,7 +257,7 @@ function EmptyNote(): React.JSX.Element {
   return (
     <div className="empty-state">
       <p>Select a note or create a new one.</p>
-      <button className="btn primary" onClick={openNoteCreate}>
+      <button className="btn primary" onClick={() => openNoteCreate()}>
         + New Note
       </button>
     </div>

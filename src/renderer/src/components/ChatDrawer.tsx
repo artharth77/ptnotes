@@ -46,6 +46,7 @@ import type {
 } from '@shared/types'
 import { formatTokens, sumUsage } from '@shared/usage'
 import { fileTokenHasBareSpace, encodeFileToken, parseFileToken } from '@shared/fileMention'
+import { resolveNoteByName } from '@shared/noteLinks'
 import { TOOL_STATE_LABELS, toolDisplayState } from './moduleStatus'
 
 const NO_SESSIONS: ChatSessionMeta[] = []
@@ -689,7 +690,11 @@ export function ChatDrawer({ width }: { width?: number }): React.JSX.Element {
         .filter((e) => e.name.toLowerCase().includes(q))
         .map((e) => ({ name: e.name, path: dir ? `${dir}/${e.name}` : e.name, isDir: e.isDir }))
     }
-    const filtered = notes.filter((n) => n.name.toLowerCase().includes(q))
+    const filtered = notes.filter(
+      (n) =>
+        n.name.toLowerCase().includes(q) ||
+        (n.folder ? `${n.folder}/${n.name}`.toLowerCase().includes(q) : false)
+    )
     const active = notes.find((n) => n.id === activeNoteId)
     if (mention.query === '' && active) {
       return [active, ...filtered.filter((n) => n.id !== active.id)]
@@ -879,7 +884,9 @@ export function ChatDrawer({ width }: { width?: number }): React.JSX.Element {
         ? `kanban:${isCard ? item.id : mentionName(item)} `
         : mention.kind === 'file'
           ? `file:${'path' in item ? item.path : mentionName(item)} `
-          : `note:${mentionName(item)} `
+          : `note:${
+              'folder' in item && item.folder ? `${item.folder}/${item.name}` : mentionName(item)
+            } `
     setInput(`${before}${token}${after}`)
     setMention(null)
     requestAnimationFrame(() => {
@@ -1114,10 +1121,7 @@ export function ChatDrawer({ width }: { width?: number }): React.JSX.Element {
 
   async function openNote(noteName: string): Promise<void> {
     if (!activeProject) return
-    const note =
-      notes.find((n) => n.id === noteName) ??
-      notes.find((n) => n.name === noteName) ??
-      notes.find((n) => n.name.includes(noteName))
+    const note = resolveNoteByName(notes, noteName, { substring: true })
     if (!note) return
     await selectNote(note.id)
     setTab('notes')
@@ -1800,7 +1804,14 @@ export function ChatDrawer({ width }: { width?: number }): React.JSX.Element {
                     size={16}
                   />
                 </span>
-                {mentionName(item)}
+                {'folder' in item ? (
+                  <span className="mention-main">
+                    <span className="mention-title">{item.name}</span>
+                    {item.folder && <span className="mention-sub">{item.folder}</span>}
+                  </span>
+                ) : (
+                  mentionName(item)
+                )}
               </div>
             ))}
           </div>

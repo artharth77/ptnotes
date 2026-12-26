@@ -229,6 +229,43 @@ assert.ok(Array.isArray(r.notes) && r.notes.includes('electron-tips'))
 r = await call('read_note', { title: 'electron-tips' })
 assert.match(r.content, /v2/)
 
+// folder-qualified notes: create with folder / folder/name, read, list, update
+r = await call('create_note', {
+  title: 'Setup',
+  folder: 'Guides',
+  content: 'setup v1'
+})
+assert.equal(r.ok, true)
+assert.equal(r.note, 'guides/setup')
+assert.equal(r.folder, 'guides')
+r = await call('create_note', {
+  title: 'guides/troubleshooting',
+  content: 'trouble v1'
+})
+assert.equal(r.ok, true)
+assert.equal(r.note, 'guides/troubleshooting')
+assert.equal(r.folder, 'guides')
+r = await call('list_notes', {})
+assert.ok(r.notes.includes('guides/setup'), 'folder-qualified note reference listed')
+assert.ok(r.notes.includes('guides/troubleshooting'))
+r = await call('list_notes', { query: 'guides' })
+assert.ok(
+  r.notes.some(
+    (n: { name: string; folder: string }) => n.name === 'setup' && n.folder === 'guides'
+  ),
+  'list_notes query matches folder path'
+)
+r = await call('read_note', { title: 'guides/setup' })
+assert.equal(r.ok, true)
+assert.equal(r.note, 'setup')
+assert.match(r.content, /setup v1/)
+r = await call('update_note', {
+  title: 'guides/setup',
+  edits: [{ startLine: 1, endLine: 1, content: 'setup v2' }]
+})
+assert.equal(r.ok, true)
+assert.equal(await service.readNote('Research', 'setup'), 'setup v2')
+
 // read_note with no title reads the active note
 r = await callWith('read_note', {}, { activeNoteId: 'electron-tips' })
 assert.equal(r.ok, true)
