@@ -28,6 +28,10 @@ import {
   mdiMagnify,
   mdiMinus,
   mdiRedoVariant,
+  mdiSizeL,
+  mdiSizeM,
+  mdiSizeS,
+  mdiSizeXl,
   mdiTableColumnPlusAfter,
   mdiTableColumnPlusBefore,
   mdiTableColumnRemove,
@@ -122,6 +126,17 @@ const WIKI_POPUP_HEIGHT = 230
 const TOC_DEFAULT_WIDTH = 260
 const TOC_MIN_WIDTH = 200
 const TOC_MAX_WIDTH = 480
+
+const FONT_SIZE_OPTIONS: Array<{
+  value: 'small' | 'default' | 'large' | 'xlarge'
+  icon: string
+  label: string
+}> = [
+  { value: 'small', icon: mdiSizeS, label: 'Small (13px)' },
+  { value: 'default', icon: mdiSizeM, label: 'Medium (14px)' },
+  { value: 'large', icon: mdiSizeL, label: 'Large (15px)' },
+  { value: 'xlarge', icon: mdiSizeXl, label: 'Extra large (16px)' }
+]
 
 function ToolbarBtn({
   icon,
@@ -720,6 +735,8 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
   const txCount = useRef(0)
   const formatHelperEnabled = useAppStore((s) => s.formatHelperEnabled)
   const setFormatHelperEnabled = useAppStore((s) => s.setFormatHelperEnabled)
+  const fontSize = useAppStore((s) => s.fontSize)
+  const setFontSize = useAppStore((s) => s.setFontSize)
   const tocOpen = useAppStore((s) => s.tocOpen)
   const setTocOpen = useAppStore((s) => s.setTocOpen)
   const notes = useAppStore((s) => s.notes)
@@ -1869,6 +1886,21 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
           · markdown
         </span>
         <div className="editor-meta-actions">
+          <div className="seg editor-size-seg" role="radiogroup" aria-label="Font size">
+            {FONT_SIZE_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                role="radio"
+                aria-checked={fontSize === opt.value}
+                className={`seg-btn${fontSize === opt.value ? ' active' : ''}`}
+                title={opt.label}
+                onClick={() => setFontSize(opt.value)}
+              >
+                <MdiIcon path={opt.icon} size={15} />
+              </button>
+            ))}
+          </div>
           <button
             type="button"
             className={`format-helper-toggle ${rawMode ? 'active' : ''}`}
