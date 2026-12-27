@@ -1007,15 +1007,65 @@ console.log(
 }
 console.log('WIKI LINK STATUS TESTS PASSED — unresolved links carry the missing flag')
 
+// wiki link display labels: [[target|label]] keeps the target and shows only the label
+{
+  const ed = makeEditor('see [[meetings/weekly|Weekly sync]] and [[welcome]]')
+  let labeled = false
+  let label = ''
+  let name = ''
+  ed.state.doc.descendants((node) => {
+    if (node.type.name === 'wikiLink' && node.attrs.label) {
+      labeled = true
+      name = String(node.attrs.name)
+      label = String(node.attrs.label)
+    }
+    return true
+  })
+  assert.ok(labeled, 'labeled wiki link parsed')
+  assert.equal(name, 'meetings/weekly', 'target keeps folder prefix')
+  assert.equal(label, 'Weekly sync', 'label attribute preserved')
+  assert.equal(
+    ed.getMarkdown().trim(),
+    'see [[meetings/weekly|Weekly sync]] and [[welcome]]',
+    'label round-trips through markdown'
+  )
+  const chip = ed.view.dom.querySelector('a[data-wikilink="true"]')
+  assert.equal(chip?.textContent, 'Weekly sync', 'chip renders the label')
+  ed.destroy()
+}
+
+// folder-aware note matching
+{
+  const notes = [
+    { id: 'roadmap', name: 'roadmap', folder: 'planning' },
+    { id: 'notes', name: 'notes', folder: 'meetings/weekly' }
+  ] as Parameters<typeof filterNoteMatches>[0]
+  assert.deepEqual(
+    filterNoteMatches(notes, 'planning').map((n) => n.id),
+    ['roadmap'],
+    'folder query matches the note'
+  )
+  assert.deepEqual(
+    filterNoteMatches(notes, 'meetings/weekly').map((n) => n.id),
+    ['notes'],
+    'folder-qualified query matches the note'
+  )
+  assert.equal(
+    wikiLinkName('Plan/Sub Folder/My Note'),
+    'plan/sub-folder/my-note',
+    'folder path slugged per segment'
+  )
+}
+
 // standard relative markdown links to notes: [text](note.md)
 {
   assert.equal(noteNameFromMdHref('welcome.md'), 'welcome', 'plain .md link')
   assert.equal(noteNameFromMdHref('./welcome.md'), 'welcome', './ prefix stripped')
-  assert.equal(noteNameFromMdHref('notes/welcome.md'), 'welcome', 'path collapses to basename')
+  assert.equal(noteNameFromMdHref('notes/welcome.md'), 'notes/welcome', 'folder path kept')
   assert.equal(
     noteNameFromMdHref('notes\\welcome.md'),
-    'welcome',
-    'windows separator collapses too'
+    'notes/welcome',
+    'windows separator normalized too'
   )
   assert.equal(noteNameFromMdHref('Welcome%20Mole.md'), 'Welcome Mole', 'href is decoded')
   assert.equal(noteNameFromMdHref('welcome.md#section'), 'welcome', '#fragment ignored')
@@ -1029,8 +1079,42 @@ console.log('WIKI LINK STATUS TESTS PASSED — unresolved links carry the missin
   assert.equal(noteNameFromMdHref('.md'), null, 'bare extension has no name')
 
   const notes = [
-    { id: 'test-plan', name: 'test-plan', updatedAt: 0, createdAt: 0, starred: false },
-    { id: 'my-note', name: 'my-note', updatedAt: 0, createdAt: 0, starred: false }
+    {
+      id: 'test-plan',
+      name: 'test-plan',
+      folder: '',
+      updatedAt: 0,
+      createdAt: 0,
+      starred: false,
+      snippet: ''
+    },
+    {
+      id: 'my-note',
+      name: 'my-note',
+      folder: '',
+      updatedAt: 0,
+      createdAt: 0,
+      starred: false,
+      snippet: ''
+    },
+    {
+      id: 'weekly',
+      name: 'weekly',
+      folder: 'meetings',
+      updatedAt: 0,
+      createdAt: 0,
+      starred: false,
+      snippet: ''
+    },
+    {
+      id: 'old-plan',
+      name: 'old-plan',
+      folder: 'archive/2025',
+      updatedAt: 0,
+      createdAt: 0,
+      starred: false,
+      snippet: ''
+    }
   ]
   assert.equal(
     resolveNoteByName(notes, 'test'),
@@ -1046,6 +1130,29 @@ console.log('WIKI LINK STATUS TESTS PASSED — unresolved links carry the missin
     resolveNoteByName(notes, 'test', { substring: true })?.id,
     'test-plan',
     '.md links keep the substring fallback'
+  )
+  assert.equal(resolveNoteByName(notes, 'meetings/weekly')?.id, 'weekly', 'folder-qualified ref')
+  assert.equal(noteNameFromMdHref('meetings/weekly.md'), 'meetings/weekly', 'md folder path')
+  assert.equal(
+    resolveNoteByName(notes, noteNameFromMdHref('meetings/weekly.md') ?? '')?.id,
+    'weekly',
+    'folder-qualified .md link resolves'
+  )
+  assert.equal(resolveNoteByName(notes, 'weekly')?.id, 'weekly', 'bare name resolves globally')
+  assert.equal(
+    resolveNoteByName(notes, 'archive/2025/old-plan')?.id,
+    'old-plan',
+    'nested folder ref resolves'
+  )
+  assert.equal(
+    resolveNoteByName(notes, 'missing-folder/weekly')?.id,
+    'weekly',
+    'stale folder prefix falls back to unique name'
+  )
+  assert.equal(
+    resolveNoteByName(notes, 'missing-folder/nope'),
+    undefined,
+    'unknown note does not resolve'
   )
 }
 console.log('NOTE .MD LINK TESTS PASSED — relative/decoded names, scheme and absolute rejected')

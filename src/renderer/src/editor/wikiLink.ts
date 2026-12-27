@@ -3,10 +3,11 @@ import type { JSONContent } from '@tiptap/core'
 import type { EditorState } from '@tiptap/pm/state'
 import type { NoteMeta } from '@shared/types'
 import { slugify } from '@shared/slug'
+import { parseWikiLinkContent } from '@shared/noteLinks'
 
-const WIKI_LINK_RE = /\[\[([^[\]\n|]+)\]\]/g
-const WIKI_LINK_INPUT_RE = /\[\[([^[\]\n|]+)\]\]$/
-const WIKI_TRIGGER_RE = /\[\[([^[\]\n\ufffc]*)$/
+const WIKI_LINK_RE = /\[\[([^[\]\n]+)\]\]/g
+const WIKI_LINK_INPUT_RE = /\[\[([^[\]\n|]+)(?:\|([^[\]\n]*))?\]\]$/
+const WIKI_TRIGGER_RE = /\[\[([^[\]\n\ufffc|]*)$/
 
 export interface WikiTrigger {
   from: number
@@ -20,8 +21,15 @@ export interface WikiTrigger {
  * has no name (the insert/create actions then stay a no-op).
  */
 export function wikiLinkName(raw: string | null | undefined): string {
-  const name = String(raw ?? '').trim()
-  return name ? slugify(name) : ''
+  const name = String(raw ?? '')
+    .trim()
+    .replace(/\\/g, '/')
+  if (!name) return ''
+  return name
+    .split('/')
+    .filter((seg) => seg && seg !== '.' && seg !== '..')
+    .map((seg) => slugify(seg))
+    .join('/')
 }
 
 /**
@@ -50,8 +58,9 @@ export function filterNoteMatches(notes: NoteMeta[], query: string): NoteMeta[] 
   const rest: NoteMeta[] = []
   for (const note of notes) {
     const name = note.name.toLowerCase()
-    if (name.startsWith(q)) prefix.push(note)
-    else if (name.includes(q)) rest.push(note)
+    const ref = note.folder ? `${note.folder}/${note.name}`.toLowerCase() : name
+    if (name.startsWith(q) || ref.startsWith(q)) prefix.push(note)
+    else if (name.includes(q) || ref.includes(q)) rest.push(note)
   }
   return [...prefix, ...rest]
 }
@@ -77,6 +86,12 @@ export const WikiLink = Node.create({
         renderHTML: (attributes: Record<string, unknown>) => ({
           'data-note': String(attributes.name ?? '')
         })
+      },
+      label: {
+        default: '',
+        parseHTML: (element: HTMLElement) => element.getAttribute('data-label') ?? '',
+        renderHTML: (attributes: Record<string, unknown>) =>
+          attributes.label ? { 'data-label': String(attributes.label) } : {}
       }
     }
   },
@@ -87,36 +102,47 @@ export const WikiLink = Node.create({
 
   renderHTML({ node, HTMLAttributes }) {
     const name = String(node.attrs.name ?? '')
+    const label = String(node.attrs.label ?? '')
     return [
       'a',
       mergeAttributes(HTMLAttributes, {
         href: `note:${name}`,
         'data-wikilink': 'true',
         class: 'editor-link wiki-link',
-        title: `Open note: ${name}`
+        title: label ? `Open note: ${name} (${label})` : `Open note: ${name}`
       }),
-      name
+      label || name
     ]
   },
 
   parseMarkdown: (token, helpers) => {
     const name = wikiLinkName(String(token.name ?? ''))
     if (!name) return []
-    return helpers.createNode('wikiLink', { name }, [])
+    const label = String(token.label ?? '').trim()
+    return helpers.createNode('wikiLink', { name, label }, [])
   },
 
-  renderMarkdown: (node: JSONContent) => `[[${String(node.attrs?.name ?? '')}]]`,
+  renderMarkdown: (node: JSONContent) => {
+    const name = String(node.attrs?.name ?? '')
+    const label = String(node.attrs?.label ?? '').trim()
+    return label ? `[[${name}|${label}]]` : `[[${name}]]`
+  },
 
   markdownTokenizer: {
     name: 'wikiLink',
     level: 'inline',
     start: (src: string) => src.indexOf('[['),
     tokenize(src: string) {
-      const match = /^\[\[([^[\]\n|]+)\]\]/.exec(src)
+      const match = /^\[\[([^[\]\n]+)\]\]/.exec(src)
       if (!match) return
-      const name = wikiLinkName(match[1])
-      if (!name) return
-      return { type: 'wikiLink', raw: match[0], name }
+      const parsed = parseWikiLinkContent(match[1])
+      if (!parsed.target) return
+      return {
+        type: 'wikiLink',
+        raw: match[0],
+        name: parsed.target,
+        label: parsed.label
+      }
     }
   },
 
@@ -130,7 +156,8 @@ export const WikiLink = Node.create({
         handler: ({ state, range, match }) => {
           const name = wikiLinkName(match[1] ?? '')
           if (!name) return
-          state.tr.replaceWith(range.from, range.to, type.create({ name }))
+          const label = String(match[2] ?? '').trim()
+          state.tr.replaceWith(range.from, range.to, type.create({ name, label }))
         }
       })
     ]
@@ -141,7 +168,10 @@ export const WikiLink = Node.create({
       nodePasteRule({
         find: WIKI_LINK_RE,
         type: this.type,
-        getAttributes: (match) => ({ name: wikiLinkName(match[1] ?? '') })
+        getAttributes: (match) => {
+          const parsed = parseWikiLinkContent(match[1] ?? '')
+          return { name: wikiLinkName(parsed.target), label: parsed.label }
+        }
       })
     ]
   }

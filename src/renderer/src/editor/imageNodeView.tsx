@@ -17,6 +17,12 @@ export function useActiveProjectPath(): string | null {
   return useAppStore((s) => s.projects.find((p) => p.name === s.activeProject)?.path ?? null)
 }
 
+/** Folder of the active note relative to the notes root ('' = root / no note). */
+export function activeNoteFolderFromStore(): string {
+  const s = useAppStore.getState()
+  return s.notes.find((n) => n.id === s.activeNoteId)?.folder ?? ''
+}
+
 /** Insert an empty paragraph right after this image and move the caret into it. */
 function insertLineAfter(props: ReactNodeViewProps): void {
   const pos = typeof props.getPos === 'function' ? props.getPos() : undefined
@@ -43,9 +49,10 @@ function ImageView(props: ReactNodeViewProps): React.JSX.Element {
   const src = (props.node.attrs.src as string) ?? ''
   const alt = (props.node.attrs.alt as string) ?? ''
   const projectPath = useActiveProjectPath()
+  const noteFolder = useAppStore((s) => s.notes.find((n) => n.id === s.activeNoteId)?.folder ?? '')
   const [lightbox, setLightbox] = useState(false)
   const frameRef = useRef<HTMLDivElement>(null)
-  const resolved = resolveImageSrc(src, projectPath)
+  const resolved = resolveImageSrc(src, projectPath, noteFolder)
   return (
     <NodeViewWrapper className="editor-image" as="div">
       <div
@@ -87,7 +94,7 @@ function ImageView(props: ReactNodeViewProps): React.JSX.Element {
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
                 const { html } = imageCopyFallbacks(src, alt)
-                void copyImageToClipboard({ src, alt, projectPath, html })
+                void copyImageToClipboard({ src, alt, projectPath, noteFolder, html })
                   .then(() => flashCopiedImage(frameRef.current))
                   .catch((err: unknown) => {
                     console.warn('[clipboard] image copy failed:', err)

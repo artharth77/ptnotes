@@ -15,6 +15,7 @@ import {
 } from '@mdi/js'
 import { useAppStore } from '../store/useAppStore'
 import { fileTokenHasBareSpace, encodeFileToken, parseFileToken } from '@shared/fileMention'
+import { resolveNoteByName } from '@shared/noteLinks'
 import {
   formatGroupDateLabel,
   formatGroupTimestamp,
@@ -55,7 +56,7 @@ function botInitial(name: string): string {
 /** A row in the group-chat mention popup: a group bot, a note, a kanban card or a project file. */
 type MentionItem =
   | { kind: 'bot'; id: string; name: string; role?: string }
-  | { kind: 'note'; id: string; name: string }
+  | { kind: 'note'; id: string; name: string; folder: string }
   | { kind: 'kanban'; id: string; name: string }
   | { kind: 'file'; id: string; name: string; isDir: boolean }
 
@@ -279,8 +280,12 @@ export function GroupChatPanel(): React.JSX.Element {
       .filter((b) => b.id.toLowerCase().includes(q) || b.name.toLowerCase().includes(q))
       .map((b) => ({ kind: 'bot', id: b.id, name: b.name, role: b.role }))
     const noteItems: MentionItem[] = notes
-      .filter((n) => n.name.toLowerCase().includes(q))
-      .map((n) => ({ kind: 'note', id: n.id, name: n.name }))
+      .filter(
+        (n) =>
+          n.name.toLowerCase().includes(q) ||
+          (n.folder ? `${n.folder}/${n.name}`.toLowerCase().includes(q) : false)
+      )
+      .map((n) => ({ kind: 'note', id: n.id, name: n.name, folder: n.folder }))
     return [...bots, ...noteItems]
   }, [mention, activeGroup, groupBots, notes, kanban, projectFileEntries, dirEntries])
 
@@ -328,7 +333,7 @@ export function GroupChatPanel(): React.JSX.Element {
       item.kind === 'bot'
         ? `@${item.id} `
         : item.kind === 'note'
-          ? `note:${item.name} `
+          ? `note:${item.folder ? `${item.folder}/${item.name}` : item.name} `
           : item.kind === 'kanban'
             ? `kanban:${item.id} `
             : `file:${item.id} `
@@ -407,10 +412,7 @@ export function GroupChatPanel(): React.JSX.Element {
 
   async function openNote(noteName: string): Promise<void> {
     if (!activeProject) return
-    const note =
-      notes.find((n) => n.id === noteName) ??
-      notes.find((n) => n.name === noteName) ??
-      notes.find((n) => n.name.includes(noteName))
+    const note = resolveNoteByName(notes, noteName, { substring: true })
     if (!note) return
     await selectNote(note.id)
     setTab('notes')
@@ -626,7 +628,14 @@ export function GroupChatPanel(): React.JSX.Element {
                         size={16}
                       />
                     </span>
-                    {item.name}
+                    {item.kind === 'note' ? (
+                      <span className="mention-main">
+                        <span className="mention-title">{item.name}</span>
+                        {item.folder && <span className="mention-sub">{item.folder}</span>}
+                      </span>
+                    ) : (
+                      item.name
+                    )}
                   </>
                 )}
               </div>

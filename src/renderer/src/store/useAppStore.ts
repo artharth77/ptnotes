@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { rollupScheduleTasks } from '@shared/planner'
 import { newUid } from '@shared/uid'
+import { slugify } from '@shared/slug'
 import { GROUP_CHAT_PAGE_SIZE } from '@shared/bots'
 import { ancestorsOf, visibleExplorerEntries } from '@shared/filesExplorer'
 import type {
@@ -33,7 +34,9 @@ import type {
   ModuleRun,
   NewKanbanCardInput,
   NewKanbanColumnInput,
+  NoteFolder,
   NoteMeta,
+  NoteMoveResult,
   NoteSearchMatch,
   Project,
   ProjectCalendar,
@@ -53,6 +56,16 @@ import type {
 function readKanbanCollapsed(project: string): Record<string, boolean> {
   try {
     const raw = localStorage.getItem(`ptnotes:kanban-collapsed:${project}`)
+    const data = raw ? (JSON.parse(raw) as unknown) : {}
+    return data && typeof data === 'object' ? (data as Record<string, boolean>) : {}
+  } catch {
+    return {}
+  }
+}
+
+function readNoteCollapsed(project: string): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(`ptnotes:notes-collapsed:${project}`)
     const data = raw ? (JSON.parse(raw) as unknown) : {}
     return data && typeof data === 'object' ? (data as Record<string, boolean>) : {}
   } catch {
@@ -86,6 +99,9 @@ interface AppState {
   projects: Project[]
   activeProject: string | null
   notes: NoteMeta[]
+  folders: NoteFolder[]
+  noteCollapsed: Record<string, boolean>
+  noteCreateFolder: string
   activeNoteId: string | null
   noteContent: string
   kanban: KanbanBoard | null
@@ -209,6 +225,14 @@ interface AppState {
   selectProject: (name: string) => Promise<void>
   refreshNotes: () => Promise<void>
   toggleNoteStarred: (noteId: string, starred: boolean) => Promise<void>
+  createNoteFolder: (parent: string, name: string) => Promise<void>
+  renameNoteFolder: (folder: string, name: string) => Promise<void>
+  deleteNoteFolder: (folder: string) => Promise<void>
+  toggleNoteFolder: (folder: string) => void
+  setAllNoteFoldersCollapsed: (collapsed: boolean) => void
+  expandNoteFolders: (folders: string[]) => void
+  moveNote: (id: string, toFolder: string, update: boolean) => Promise<NoteMoveResult>
+  reloadNoteContent: () => Promise<void>
   setNotesSort: (sort: 'name' | 'created' | 'modified') => void
   toggleNotesSortDir: () => void
   setGlobalFindOpen: (open: boolean) => void
@@ -245,7 +269,7 @@ interface AppState {
   closeKanbanViewer: () => void
   openKanbanCreate: (columnId: string) => void
   closeKanbanCreate: () => void
-  openNoteCreate: () => void
+  openNoteCreate: (folder?: string) => void
   closeNoteCreate: () => void
   openPlannerCreate: () => void
   closePlannerCreate: () => void
@@ -309,7 +333,7 @@ interface AppState {
   selectNote: (id: string) => Promise<void>
   restoreLastNote: () => Promise<void>
   saveNote: (content: string, noteId?: string, project?: string) => Promise<void>
-  createNote: (title: string, content?: string) => Promise<void>
+  createNote: (title: string, content?: string, folder?: string) => Promise<void>
   renameNote: (id: string, newTitle: string) => Promise<void>
   deleteNote: (id: string) => Promise<void>
   setTab: (tab: Tab) => void
@@ -390,6 +414,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   projects: [],
   activeProject: null,
   notes: [],
+  folders: [],
+  noteCollapsed: {},
+  noteCreateFolder: '',
   activeNoteId: null,
   noteContent: '',
   kanban: null,
@@ -542,6 +569,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         set({
           activeProject: null,
           notes: [],
+          folders: [],
+          noteCollapsed: {},
           kanban: null,
           kanbanArchive: null,
           kanbanListView: 'active',
@@ -582,6 +611,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       kanbanCreatingColumnId: null,
       kanbanListView: 'active',
       noteCreating: false,
+      noteCreateFolder: '',
+      noteCollapsed: readNoteCollapsed(name),
       plannerCreating: false,
       loading: true,
       moduleHistoryRunId: null,
@@ -618,17 +649,154 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   async refreshNotes() {
     const project = get().activeProject
-    if (!project) return set({ notes: [] })
-    const notes = await window.ptnotes.notes.list(project)
+    if (!project) return set({ notes: [], folders: [] })
+    const [notes, folders] = await Promise.all([
+      window.ptnotes.notes.list(project),
+      window.ptnotes.notes.listFolders(project).catch(() => [] as NoteFolder[])
+    ])
     if (get().activeProject !== project) return
     const { activeNoteId } = get()
     if (activeNoteId && !notes.some((n) => n.id === activeNoteId)) {
-      set({ notes, activeNoteId: null, noteContent: '' })
+      set({ notes, folders, activeNoteId: null, noteContent: '' })
       if (localStorage.getItem(lastNoteKey(project)) === activeNoteId) {
         localStorage.removeItem(lastNoteKey(project))
       }
     } else {
-      set({ notes })
+      set({ notes, folders })
+    }
+  },
+
+  async createNoteFolder(parent, name) {
+    const project = get().activeProject
+    if (!project) return
+    const folders = await window.ptnotes.notes.createFolder(project, parent, name)
+    if (get().activeProject === project) set({ folders })
+  },
+
+  async renameNoteFolder(folder, name) {
+    const project = get().activeProject
+    if (!project) return
+    const folders = await window.ptnotes.notes.renameFolder(project, folder, name)
+    if (get().activeProject === project) {
+      set({ folders })
+      const at = folder.lastIndexOf('/')
+      const parent = at < 0 ? '' : folder.slice(0, at)
+      const newPath = parent ? `${parent}/${slugify(name)}` : slugify(name)
+      if (newPath !== folder) {
+        const current = get().noteCollapsed
+        const oldPrefix = `${folder}/`
+        const next = { ...current }
+        let changed = false
+        for (const key of Object.keys(next)) {
+          if (key === folder) {
+            next[newPath] = next[key]
+            delete next[key]
+            changed = true
+          } else if (key.startsWith(oldPrefix)) {
+            next[`${newPath}/${key.slice(oldPrefix.length)}`] = next[key]
+            delete next[key]
+            changed = true
+          }
+        }
+        if (changed) {
+          set({ noteCollapsed: next })
+          localStorage.setItem(`ptnotes:notes-collapsed:${project}`, JSON.stringify(next))
+        }
+      }
+    }
+    await get().refreshNotes()
+  },
+
+  async deleteNoteFolder(folder) {
+    const project = get().activeProject
+    if (!project) return
+    await window.ptnotes.notes.deleteFolder(project, folder)
+    if (get().activeProject === project) {
+      const current = get().noteCollapsed
+      const prefix = `${folder}/`
+      const next = { ...current }
+      let collapsedChanged = false
+      for (const key of Object.keys(next)) {
+        if (key === folder || key.startsWith(prefix)) {
+          delete next[key]
+          collapsedChanged = true
+        }
+      }
+      if (collapsedChanged) {
+        set({ noteCollapsed: next })
+        localStorage.setItem(`ptnotes:notes-collapsed:${project}`, JSON.stringify(next))
+      }
+      const without = get().notes.filter(
+        (n) => n.folder !== folder && !n.folder.startsWith(`${folder}/`)
+      )
+      const active = get().activeNoteId
+      if (active && !without.some((n) => n.id === active)) {
+        set({ activeNoteId: null, noteContent: '' })
+        if (localStorage.getItem(lastNoteKey(project)) === active) {
+          localStorage.removeItem(lastNoteKey(project))
+        }
+      }
+    }
+    await get().refreshNotes()
+  },
+
+  toggleNoteFolder(folder) {
+    const project = get().activeProject
+    if (!project) return
+    const next = { ...get().noteCollapsed, [folder]: !get().noteCollapsed[folder] }
+    set({ noteCollapsed: next })
+    localStorage.setItem(`ptnotes:notes-collapsed:${project}`, JSON.stringify(next))
+  },
+
+  setAllNoteFoldersCollapsed(collapsed) {
+    const project = get().activeProject
+    if (!project) return
+    const next: Record<string, boolean> = {}
+    if (collapsed) for (const f of get().folders) next[f.path] = true
+    set({ noteCollapsed: next })
+    localStorage.setItem(`ptnotes:notes-collapsed:${project}`, JSON.stringify(next))
+  },
+
+  expandNoteFolders(folders) {
+    const project = get().activeProject
+    if (!project || !folders.length) return
+    const current = get().noteCollapsed
+    const next = { ...current }
+    let changed = false
+    for (const f of folders) {
+      if (next[f]) {
+        delete next[f]
+        changed = true
+      }
+    }
+    if (!changed) return
+    set({ noteCollapsed: next })
+    localStorage.setItem(`ptnotes:notes-collapsed:${project}`, JSON.stringify(next))
+  },
+
+  async moveNote(id, toFolder, update) {
+    const project = get().activeProject
+    if (!project) throw new Error('No active project')
+    const result = await window.ptnotes.notes.move(project, id, toFolder, update)
+    await get().refreshNotes()
+    if (get().activeProject !== project) return result
+    const active = get().activeNoteId
+    if (active && result.updated.includes(active)) {
+      const fresh = await window.ptnotes.notes.read(project, active)
+      if (get().activeProject === project && get().activeNoteId === active) {
+        set({ noteContent: fresh })
+      }
+    }
+    return result
+  },
+
+  async reloadNoteContent() {
+    const project = get().activeProject
+    const id = get().activeNoteId
+    if (!project || !id) return
+    const fresh = await window.ptnotes.notes.read(project, id)
+    if (get().activeProject === project && get().activeNoteId === id) {
+      set({ noteContent: fresh })
     }
   },
 
@@ -991,12 +1159,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ kanbanCreatingColumnId: columnId, kanbanEditingId: null })
   },
 
-  openNoteCreate() {
-    set({ noteCreating: true })
+  openNoteCreate(folder = '') {
+    set({ noteCreating: true, noteCreateFolder: folder })
   },
 
   closeNoteCreate() {
-    set({ noteCreating: false })
+    set({ noteCreating: false, noteCreateFolder: '' })
   },
 
   openPlannerCreate() {
@@ -1655,10 +1823,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     await window.ptnotes.notes.save(target, id, content)
   },
 
-  async createNote(title, content) {
+  async createNote(title, content, folder) {
     const project = get().activeProject
     if (!project) return
-    const note = await window.ptnotes.notes.create(project, title)
+    const targetFolder = folder ?? get().noteCreateFolder ?? ''
+    const note = await window.ptnotes.notes.create(project, title, targetFolder)
     if (content !== undefined) {
       await window.ptnotes.notes.save(project, note.id, content)
     }

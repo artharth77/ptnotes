@@ -3,6 +3,7 @@ import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkBreaks from 'remark-breaks'
 import { slugify } from '@shared/slug'
+import { normalizeNoteRefName } from '@shared/noteLinks'
 import { MdiIcon } from './MdiIcon'
 import { ImageViewer } from './ImageViewer'
 import { resolveImageSrc, useActiveProjectPath } from '../editor/imageNodeView'
@@ -133,7 +134,7 @@ export const MarkdownContent = memo(function MarkdownContent({
               )
             }
             if (href?.startsWith('note:')) {
-              const noteName = slugify(internalNameFromHref(href, 'note:'))
+              const noteName = normalizeNoteRefName(internalNameFromHref(href, 'note:'))
               return (
                 <a
                   href="#"

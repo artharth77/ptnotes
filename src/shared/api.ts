@@ -46,7 +46,10 @@ import type {
   NewKanbanCardInput,
   NewKanbanColumnInput,
   NoteExportResult,
+  NoteFolder,
   NoteMeta,
+  NoteMoveAnalysis,
+  NoteMoveResult,
   NoteRenameResult,
   NoteSearchMatch,
   PdfExtractResult,
@@ -140,11 +143,18 @@ export function createApi(t: Transport) {
 
     notes: {
       list: (project: string): Promise<NoteMeta[]> => invoke('notes:list', project),
+      listFolders: (project: string): Promise<NoteFolder[]> => invoke('notes:listFolders', project),
+      createFolder: (project: string, parent: string, name: string): Promise<NoteFolder[]> =>
+        invoke('notes:createFolder', project, parent, name),
+      renameFolder: (project: string, folder: string, name: string): Promise<NoteFolder[]> =>
+        invoke('notes:renameFolder', project, folder, name),
+      deleteFolder: (project: string, folder: string): Promise<void> =>
+        invoke('notes:deleteFolder', project, folder),
       read: (project: string, id: string): Promise<string> => invoke('notes:read', project, id),
       save: (project: string, id: string, content: string): Promise<void> =>
         invoke('notes:save', project, id, content),
-      create: (project: string, title: string): Promise<NoteMeta> =>
-        invoke('notes:create', project, title),
+      create: (project: string, title: string, folder?: string): Promise<NoteMeta> =>
+        invoke('notes:create', project, title, folder ?? ''),
       rename: (project: string, id: string, newTitle: string): Promise<NoteRenameResult> =>
         invoke('notes:rename', project, id, newTitle),
       delete: (project: string, id: string): Promise<void> => invoke('notes:delete', project, id),
@@ -154,7 +164,15 @@ export function createApi(t: Transport) {
       setStarred: (project: string, id: string, starred: boolean): Promise<NoteMeta[]> =>
         invoke('notes:setStarred', project, id, starred),
       search: (project: string, query: string): Promise<NoteSearchMatch[]> =>
-        invoke('notes:search', project, query)
+        invoke('notes:search', project, query),
+      analyzeMove: (project: string, id: string, toFolder: string): Promise<NoteMoveAnalysis> =>
+        invoke('notes:analyzeMove', project, id, toFolder),
+      move: (
+        project: string,
+        id: string,
+        toFolder: string,
+        update: boolean
+      ): Promise<NoteMoveResult> => invoke('notes:move', project, id, toFolder, update)
     },
 
     kanban: {

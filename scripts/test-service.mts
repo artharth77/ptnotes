@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import JSZip from 'jszip'
 import { extractNoteImageRefs } from '../src/shared/noteExport'
-import { rewriteNoteLinks } from '../src/shared/noteLinks'
+import { resolveNoteByName, rewriteNoteLinks } from '../src/shared/noteLinks'
 
 const ROOT = '/tmp/ptnotes-test-root'
 
@@ -887,6 +887,188 @@ assert.equal(
 )
 skills = await service.listSkills('Skills')
 assert.equal(skills.project.length, 0)
+
+// Note folders, folder-aware images/links, move flow and folder deletion
+await service.createProject('Folders')
+let noteFolders = await service.listFolders('Folders')
+assert.deepEqual(noteFolders, [], 'project starts without note folders (root images hidden)')
+noteFolders = await service.createFolder('Folders', '', 'Meetings')
+assert.deepEqual(
+  noteFolders.map((f) => f.path),
+  ['meetings'],
+  'folder creation returns the folder list'
+)
+await service.createFolder('Folders', 'meetings', 'Deep Work')
+await service.createFolder('Folders', '', 'Empty')
+noteFolders = await service.listFolders('Folders')
+assert.ok(
+  noteFolders.some((f) => f.path === 'empty' && f.parent === ''),
+  'empty folder listed'
+)
+assert.ok(
+  noteFolders.some((f) => f.path === 'meetings/deep-work' && f.parent === 'meetings'),
+  'nested folder listed'
+)
+await assert.rejects(service.createFolder('Folders', '', 'images'), /reserved/i)
+await assert.rejects(service.createFolder('Folders', '', 'Meetings'), /already exists/i)
+
+const weeklyRoot = await service.createNote('Folders', 'Weekly Sync', 'meetings')
+assert.equal(weeklyRoot.id, 'weekly-sync')
+assert.equal(weeklyRoot.folder, 'meetings')
+const weeklyDeep = await service.createNote('Folders', 'Weekly Sync', 'meetings/deep-work')
+assert.equal(weeklyDeep.id, 'weekly-sync-2', 'note ids stay globally unique across folders')
+assert.equal(weeklyDeep.folder, 'meetings/deep-work')
+const folderRootNote = await service.createNote('Folders', 'Root Note')
+assert.equal(folderRootNote.folder, '')
+
+noteFolders = await service.renameFolder('Folders', 'meetings/deep-work', 'Archive')
+assert.ok(noteFolders.some((f) => f.path === 'meetings/archive' && f.parent === 'meetings'))
+assert.ok(!noteFolders.some((f) => f.path === 'meetings/deep-work'))
+let folderNotes = await service.listNotes('Folders')
+assert.equal(
+  folderNotes.find((n) => n.id === 'weekly-sync-2')?.folder,
+  'meetings/archive',
+  'note folder follows renamed folder'
+)
+assert.equal(
+  resolveNoteByName(folderNotes, 'meetings/deep-work/weekly-sync-2')?.id,
+  'weekly-sync-2',
+  'stale folder-qualified ref still resolves by unique name'
+)
+
+// Move impact detection + update rewriting (images, relative note links, wiki labels)
+await service.createFolder('Folders', '', 'Archive')
+const picName = await service.importGalleryImageData('Folders', 'pic.png', Buffer.from([9, 9, 9]))
+await service.createNote('Folders', 'Target', 'archive/2025')
+await service.saveNote('Folders', 'target', '# Target\n')
+await service.createNote('Folders', 'Source')
+await service.saveNote(
+  'Folders',
+  'source',
+  [
+    `![pic](images/${picName})`,
+    '[target](archive/2025/target.md)',
+    '[[archive/2025/target|Target Label]]',
+    '[[target]]',
+    ''
+  ].join('\n')
+)
+await service.createNote('Folders', 'Referrer')
+await service.saveNote(
+  'Folders',
+  'referrer',
+  'see [source](source.md) and [[source|Source Note]] and [[archive/2025/target]]\n'
+)
+await service.createNote('Folders', 'Archive Note', 'archive/2025')
+await service.saveNote('Folders', 'archive-note', '[source](../../source.md)\n')
+
+const moveAnalysis = await service.analyzeNoteMove('Folders', 'source', 'archive/2025')
+assert.equal(moveAnalysis.toFolder, 'archive/2025')
+assert.deepEqual(
+  moveAnalysis.imageLinks,
+  [{ from: `images/${picName}`, to: `../../images/${picName}` }],
+  'image path depth change reported'
+)
+assert.equal('noteRefs' in moveAnalysis, false, 'note references are not tracked for moves')
+
+const firstMove = await service.moveNote('Folders', 'source', 'archive/2025', { update: true })
+assert.equal(firstMove.note.folder, 'archive/2025')
+assert.equal(firstMove.imagesUpdated, 1, 'one image reference rewritten')
+assert.ok(firstMove.updated.includes('source'), 'moved note updated for its image paths')
+let movedSource = await service.readNote('Folders', 'source')
+assert.ok(movedSource.includes(`![pic](../../images/${picName})`), 'image rebased to new depth')
+assert.ok(
+  movedSource.includes('[target](archive/2025/target.md)'),
+  'folder-qualified note link left unchanged'
+)
+assert.ok(
+  movedSource.includes('[[archive/2025/target|Target Label]]'),
+  'folder-qualified wiki link with label left unchanged'
+)
+const refContent = await service.readNote('Folders', 'referrer')
+assert.ok(refContent.includes('[source](source.md)'), 'bare name markdown link untouched')
+assert.ok(refContent.includes('[[source|Source Note]]'), 'bare wiki link keeps label')
+assert.ok(
+  (await service.readNote('Folders', 'archive-note')).includes('[source](../../source.md)'),
+  'other notes referencing the moved note are not rewritten'
+)
+
+await service.createNote('Folders', 'Meeting Note', 'meetings')
+await service.saveNote('Folders', 'source', `${movedSource}[m](../../meetings/meeting-note.md)\n`)
+const secondMove = await service.moveNote('Folders', 'source', 'meetings/archive', {
+  update: true
+})
+assert.equal(secondMove.updated.length, 0, 'same-depth move rewrites no note content')
+assert.equal(secondMove.imagesUpdated, 0, 'same-depth move keeps image paths')
+movedSource = await service.readNote('Folders', 'source')
+assert.ok(movedSource.includes('[target](archive/2025/target.md)'), 'note link left unchanged')
+assert.ok(
+  movedSource.includes('[m](../../meetings/meeting-note.md)'),
+  'folder-qualified link path left unchanged across branches'
+)
+assert.ok(
+  movedSource.includes(`![pic](../../images/${picName})`),
+  'image depth unchanged for same-depth move'
+)
+
+const nestedExport = await service.buildNoteExport('Folders', 'source')
+assert.equal(nestedExport.fileName, 'source.zip')
+const nestedZip = await JSZip.loadAsync(nestedExport.data)
+assert.ok(nestedZip.file('source.md'), 'nested note markdown exported')
+assert.ok(nestedZip.file(`images/${picName}`), 'relative gallery image included')
+assert.ok(
+  (await nestedZip.file('source.md')!.async('string')).includes(`![pic](images/${picName})`),
+  'export rebases image reference to archive root'
+)
+
+const staleMove = await service.moveNote('Folders', 'source', '', { update: false })
+assert.equal(staleMove.updated.length, 0, 'move without update writes no notes')
+assert.equal(staleMove.note.folder, '', 'note still moves without updating links')
+assert.ok(
+  (await service.readNote('Folders', 'source')).includes(`![pic](../../images/${picName})`),
+  'stale image path left untouched without update'
+)
+
+const targetMove = await service.moveNote('Folders', 'target', 'meetings', { update: true })
+assert.equal(targetMove.updated.length, 0, 'moving target does not rewrite referencing notes')
+const sourceAfterTargetMove = await service.readNote('Folders', 'source')
+assert.ok(
+  sourceAfterTargetMove.includes('[[archive/2025/target|Target Label]]'),
+  'folder-qualified wiki link left unchanged when target moves'
+)
+assert.ok(sourceAfterTargetMove.includes('[[target]]'), 'bare wiki link left untouched')
+assert.ok(
+  sourceAfterTargetMove.includes('[target](archive/2025/target.md)'),
+  'folder-qualified markdown link left unchanged when target moves'
+)
+assert.ok(
+  sourceAfterTargetMove.includes(`![pic](../../images/${picName})`),
+  'unrelated notes keep their image references'
+)
+const afterMoveNotes = await service.listNotes('Folders')
+assert.equal(
+  resolveNoteByName(afterMoveNotes, 'archive/2025/target')?.id,
+  'target',
+  'stale folder-qualified note reference still resolves globally after move'
+)
+
+await service.deleteFolder('Folders', 'archive')
+folderNotes = await service.listNotes('Folders')
+assert.ok(
+  !folderNotes.some((n) => n.folder === 'archive' || n.folder.startsWith('archive/')),
+  'deleting a folder removes its contained notes recursively'
+)
+assert.ok(
+  folderNotes.some((n) => n.id === 'weekly-sync'),
+  'unrelated folder note kept'
+)
+assert.ok(
+  folderNotes.some((n) => n.id === 'root-note'),
+  'root note kept'
+)
+await service.deleteFolder('Folders', 'empty')
+assert.ok(!(await service.listFolders('Folders')).some((f) => f.path === 'empty'))
+await service.deleteProject('Folders')
 
 // changeRootDir relocates the global .skills folder alongside the registry + projects
 await service.createProject('SkillsMove')

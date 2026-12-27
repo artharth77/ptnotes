@@ -125,6 +125,7 @@ export function GlobalFind(): React.JSX.Element | null {
               >
                 <MdiIcon path={mdiFileDocumentOutline} size={16} />
                 <span>{list[0].name}</span>
+                {list[0].folder && <span className="search-note-folder">{list[0].folder}</span>}
                 <span className="search-match-count">{list.length}</span>
               </button>
               <div className="search-match-list">
@@ -139,7 +140,7 @@ export function GlobalFind(): React.JSX.Element | null {
                         .finally(() => setTab('notes'))
                       setOpen(false)
                     }}
-                    title={m.name}
+                    title={m.folder ? `${m.folder}/${m.name}` : m.name}
                   >
                     <span className="search-line-num">L{m.line}</span>
                     <span className="search-snippet">

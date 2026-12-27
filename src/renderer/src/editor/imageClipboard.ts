@@ -8,6 +8,8 @@ export interface CopyImageInput {
   alt: string
   /** Absolute path of the active project (for gallery-relative `images/…` srcs). */
   projectPath: string | null
+  /** Folder of the note owning the image (relative to the notes root; '' = root). */
+  noteFolder?: string
   /** HTML fallback (the editor's own slice serialization). */
   html: string
 }
@@ -66,13 +68,13 @@ async function rasterizeToPng(blob: Blob): Promise<Blob> {
 /** Load the image bytes in the current mode and normalize them to a PNG blob. */
 async function imagePngBlob(input: CopyImageInput): Promise<Blob> {
   if (isWebUi()) {
-    const source = resolveImageSrc(input.src, input.projectPath)
+    const source = resolveImageSrc(input.src, input.projectPath, input.noteFolder ?? '')
     if (/^data:/i.test(source)) return await rasterizeToPng(dataUrlBlob(source))
     const response = await fetch(source)
     if (!response.ok) throw new Error(`Image request failed (${response.status}).`)
     return await rasterizeToPng(await response.blob())
   }
-  const source = imageClipboardSource(input.src, input.projectPath)
+  const source = imageClipboardSource(input.src, input.projectPath, input.noteFolder ?? '')
   if (!source) throw new Error('Image source is unavailable.')
   const { data, mime } = await window.ptnotes.clipboard.readImage(source)
   return await rasterizeToPng(new Blob([new Uint8Array(data)], { type: mime }))
@@ -123,7 +125,7 @@ export function copyImageToClipboard(input: CopyImageInput): Promise<void> {
   }
   return imagePngBlob(input).then(async (png) => {
     const data = new Uint8Array(await png.arrayBuffer())
-    const source = imageClipboardSource(input.src, input.projectPath)
+    const source = imageClipboardSource(input.src, input.projectPath, input.noteFolder ?? '')
     await window.ptnotes.clipboard.writeImage(data, source ?? undefined, input.alt || undefined)
   })
 }

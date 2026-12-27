@@ -21,6 +21,22 @@ export function registerProjectIpc(service: PTNotesService): void {
 
 export function registerNoteIpc(service: PTNotesService): void {
   rpc.handle('notes:list', async (_e: InvokeCtx, project: string) => service.listNotes(project))
+  rpc.handle('notes:listFolders', async (_e: InvokeCtx, project: string) =>
+    service.listFolders(project)
+  )
+  rpc.handle(
+    'notes:createFolder',
+    async (_e: InvokeCtx, project: string, parent: string, name: string) =>
+      service.createFolder(project, parent, name)
+  )
+  rpc.handle(
+    'notes:renameFolder',
+    async (_e: InvokeCtx, project: string, folder: string, name: string) =>
+      service.renameFolder(project, folder, name)
+  )
+  rpc.handle('notes:deleteFolder', async (_e: InvokeCtx, project: string, folder: string) =>
+    service.deleteFolder(project, folder)
+  )
   rpc.handle('notes:read', async (_e: InvokeCtx, project: string, noteId: string) =>
     service.readNote(project, noteId)
   )
@@ -29,8 +45,10 @@ export function registerNoteIpc(service: PTNotesService): void {
     async (_e: InvokeCtx, project: string, noteId: string, content: string) =>
       service.saveNote(project, noteId, content)
   )
-  rpc.handle('notes:create', async (_e: InvokeCtx, project: string, title: string) =>
-    service.createNote(project, title)
+  rpc.handle(
+    'notes:create',
+    async (_e: InvokeCtx, project: string, title: string, folder?: string) =>
+      service.createNote(project, title, folder ?? '')
   )
   rpc.handle(
     'notes:rename',
@@ -76,6 +94,16 @@ export function registerNoteIpc(service: PTNotesService): void {
   )
   rpc.handle('notes:search', async (_e: InvokeCtx, project: string, query: string) =>
     service.searchNotes(project, query)
+  )
+  rpc.handle(
+    'notes:analyzeMove',
+    async (_e: InvokeCtx, project: string, noteId: string, toFolder: string) =>
+      service.analyzeNoteMove(project, noteId, toFolder)
+  )
+  rpc.handle(
+    'notes:move',
+    async (_e: InvokeCtx, project: string, noteId: string, toFolder: string, update: boolean) =>
+      service.moveNote(project, noteId, toFolder, { update })
   )
 }
 

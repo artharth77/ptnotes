@@ -68,11 +68,12 @@ import { suggestLanguage } from '../editor/lowlightRegistry'
 import { codeBlockSelectAll } from '../editor/mermaidCodeBlock'
 import { setEditorSelectAllHandler } from '../editor/selectAll'
 import { MermaidCodeBlock } from '../editor/mermaidNodeView'
-import { EditorImage } from '../editor/imageNodeView'
+import { EditorImage, activeNoteFolderFromStore } from '../editor/imageNodeView'
 import { copyImageToClipboard, flashCopiedImage } from '../editor/imageClipboard'
 import { WikiLink, filterNoteMatches, findWikiTrigger, wikiLinkName } from '../editor/wikiLink'
 import { clipboardImageFiles } from '../editor/imagePaste'
 import { noteNameFromMdHref, resolveNoteByName } from '@shared/noteLinks'
+import { relativeImageSrc, slugifyFolderPath } from '@shared/notePaths'
 import { WikiLinkStatus, wikiLinkStatusKey } from '../editor/wikiLinkStatus'
 import { GalleryModal } from './GalleryModal'
 import { WikiLinkPopup } from './WikiLinkPopup'
@@ -403,9 +404,13 @@ async function openNoteByName(name: string, substring = false): Promise<void> {
     st.setTab('notes')
     return
   }
-  const title = wikiLinkName(name)
+  const full = wikiLinkName(name)
+  if (!full) return
+  const at = full.lastIndexOf('/')
+  const title = at >= 0 ? full.slice(at + 1) : full
+  const folder = at >= 0 ? slugifyFolderPath(full.slice(0, at)) : ''
   if (!title) return
-  await useAppStore.getState().createNote(title)
+  await useAppStore.getState().createNote(title, undefined, folder)
 }
 
 function handleEditorLink(href: string): void {
@@ -500,6 +505,7 @@ async function importImagesToGallery(files: File[]): Promise<InsertedImage[]> {
 function insertImageNodes(
   view: Editor['view'],
   images: InsertedImage[],
+  noteFolder: string,
   coords?: { left: number; top: number }
 ): void {
   if (view.isDestroyed) return
@@ -511,7 +517,12 @@ function insertImageNodes(
     if (pos) tr = tr.setSelection(TextSelection.near(view.state.doc.resolve(pos.pos)))
   }
   for (const img of images) {
-    tr = tr.replaceSelectionWith(nodeType.create({ src: `images/${img.name}`, alt: img.alt }))
+    tr = tr.replaceSelectionWith(
+      nodeType.create({
+        src: relativeImageSrc(noteFolder, `images/${img.name}`),
+        alt: img.alt
+      })
+    )
   }
   view.dispatch(tr.scrollIntoView())
 }
@@ -539,8 +550,9 @@ function handleImageClipboard(view: EditorView, event: ClipboardEvent, cut: bool
 
   const state = useAppStore.getState()
   const projectPath = state.projects.find((p) => p.name === state.activeProject)?.path ?? null
+  const noteFolder = activeNoteFolderFromStore()
   const frame = cut ? null : imageFrameAt(view, pos)
-  void copyImageToClipboard({ src, alt, projectPath, html })
+  void copyImageToClipboard({ src, alt, projectPath, noteFolder, html })
     .then(() => flashCopiedImage(frame))
     .catch((err: unknown) => {
       // Nothing else is on the clipboard, so make the failure visible.
@@ -711,6 +723,7 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
   const tocOpen = useAppStore((s) => s.tocOpen)
   const setTocOpen = useAppStore((s) => s.setTocOpen)
   const notes = useAppStore((s) => s.notes)
+  const noteFolder = useAppStore((s) => s.notes.find((n) => n.id === noteId)?.folder ?? '')
   const editorRef = useRef<Editor | null>(null)
   const [wikiPopup, setWikiPopup] = useState<WikiPopupState | null>(null)
   const wikiPopupRef = useRef<WikiPopupState | null>(null)
@@ -852,7 +865,13 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
           event.preventDefault()
           if (items.length) {
             const note = items[popup.index] ?? items[0]
-            if (note) acceptWikiNote(note.name, popup.from, popup.to)
+            if (note) {
+              acceptWikiNote(
+                note.folder ? `${note.folder}/${note.name}` : note.name,
+                popup.from,
+                popup.to
+              )
+            }
           } else {
             createWikiLink(popup.from, popup.to, popup.query)
           }
@@ -867,7 +886,7 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
         event.preventDefault()
         const coords = { left: event.clientX, top: event.clientY }
         void importImagesToGallery(files).then((images) => {
-          if (images.length) insertImageNodes(view, images, coords)
+          if (images.length) insertImageNodes(view, images, activeNoteFolderFromStore(), coords)
         })
         return true
       },
@@ -876,7 +895,7 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
         if (!files.length) return false
         event.preventDefault()
         void importImagesToGallery(files).then((images) => {
-          if (images.length) insertImageNodes(view, images)
+          if (images.length) insertImageNodes(view, images, activeNoteFolderFromStore())
         })
         return true
       },
@@ -1290,7 +1309,10 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
       .insertContent(
         names.map((name) => ({
           type: 'image',
-          attrs: { src: `images/${name}`, alt: altFromGalleryName(name) }
+          attrs: {
+            src: relativeImageSrc(noteFolder, `images/${name}`),
+            alt: altFromGalleryName(name)
+          }
         }))
       )
       .run()
@@ -1839,7 +1861,12 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
       )}
       <div className="editor-meta" ref={metaRef}>
         <span>
-          Saving to <code>notes/{noteId}.md</code> · markdown
+          Saving to{' '}
+          <code>
+            notes/{noteFolder ? `${noteFolder}/` : ''}
+            {noteId}.md
+          </code>{' '}
+          · markdown
         </span>
         <div className="editor-meta-actions">
           <button
@@ -2021,7 +2048,13 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
           x={wikiPopup.x}
           y={wikiPopup.y}
           above={wikiPopup.above}
-          onPick={(note) => acceptWikiNote(note.name, wikiPopup.from, wikiPopup.to)}
+          onPick={(note) =>
+            acceptWikiNote(
+              note.folder ? `${note.folder}/${note.name}` : note.name,
+              wikiPopup.from,
+              wikiPopup.to
+            )
+          }
           onCreate={() => createWikiLink(wikiPopup.from, wikiPopup.to, wikiPopup.query)}
           onHover={(index) => setWikiPopup((prev) => (prev ? { ...prev, index } : prev))}
         />

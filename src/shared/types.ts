@@ -10,9 +10,20 @@ export type CreateProjectResult = Project & { welcomeCreated: boolean }
 export interface NoteMeta {
   id: string
   name: string
+  /** Folder path relative to the notes root ('' = root). */
+  folder: string
   updatedAt: number
   createdAt: number
   starred: boolean
+}
+
+export interface NoteFolder {
+  /** Folder path relative to the notes root (e.g. 'a/b'). */
+  path: string
+  /** Last path segment. */
+  name: string
+  /** Parent folder path ('' = notes root). */
+  parent: string
 }
 
 export interface NoteRenameResult {
@@ -21,9 +32,25 @@ export interface NoteRenameResult {
   updated: string[]
 }
 
+export interface NoteMoveAnalysis {
+  note: NoteMeta
+  toFolder: string
+  /** Image references inside the moved note that change with folder depth. */
+  imageLinks: { from: string; to: string }[]
+}
+
+export interface NoteMoveResult {
+  note: NoteMeta
+  /** Ids of notes whose content was rewritten. */
+  updated: string[]
+  /** Number of image references rewritten in the moved note. */
+  imagesUpdated: number
+}
+
 export interface NoteSearchMatch {
   noteId: string
   name: string
+  folder: string
   snippet: string
   line: number
   matchStart: number

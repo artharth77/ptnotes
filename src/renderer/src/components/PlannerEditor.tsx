@@ -88,6 +88,7 @@ import {
   stripInvalidLinks,
   statusLabel
 } from '@shared/planner'
+import { resolveNoteByName } from '@shared/noteLinks'
 import type {
   NoteMeta,
   PercentBasis,
@@ -1372,7 +1373,11 @@ export function PlannerEditor(): React.JSX.Element {
     ? []
     : noteMention.kind === 'kanban'
       ? (kanban?.cards ?? []).filter((c) => c.title.toLowerCase().includes(noteQuery))
-      : notes.filter((n) => n.name.toLowerCase().includes(noteQuery))
+      : notes.filter(
+          (n) =>
+            n.name.toLowerCase().includes(noteQuery) ||
+            (n.folder ? `${n.folder}/${n.name}`.toLowerCase().includes(noteQuery) : false)
+        )
   const ownerCtx = ownerMenu ? findTaskCtx(sc.tasks, ownerMenu.id) : null
   const ownerTask = ownerCtx ? ownerCtx.parent[ownerCtx.index] : null
   const percentCtx = percentMenu ? findTaskCtx(sc.tasks, percentMenu.id) : null
@@ -1383,10 +1388,7 @@ export function PlannerEditor(): React.JSX.Element {
   )
 
   function openNoteLink(noteName: string): Promise<void> {
-    const note =
-      notes.find((n) => n.id === noteName) ??
-      notes.find((n) => n.name === noteName) ??
-      notes.find((n) => n.name.includes(noteName))
+    const note = resolveNoteByName(notes, noteName, { substring: true })
     if (!note) return Promise.resolve()
     return selectNote(note.id).then(() => setTab('notes'))
   }
@@ -1438,7 +1440,13 @@ export function PlannerEditor(): React.JSX.Element {
     const token =
       noteMention.kind === 'kanban'
         ? `kanban:${item.id} `
-        : `note:${'name' in item ? item.name : ''} `
+        : `note:${
+            'folder' in item && item.folder
+              ? `${item.folder}/${item.name}`
+              : 'name' in item
+                ? item.name
+                : ''
+          } `
     editField(sc, noteMention.id, 'note', `${before}${token}${after}`)
     setNoteMention(null)
     requestAnimationFrame(() => {
@@ -1485,7 +1493,12 @@ export function PlannerEditor(): React.JSX.Element {
     if (!ref) return false
     const q = ref.toLowerCase()
     return kind === 'note'
-      ? notes.some((n) => n.id === ref || n.name.toLowerCase().includes(q))
+      ? notes.some(
+          (n) =>
+            n.id === ref ||
+            n.name.toLowerCase().includes(q) ||
+            (n.folder ? `${n.folder}/${n.name}`.toLowerCase().includes(q) : false)
+        )
       : (kanban?.cards ?? []).some(
           (c) => c.id.toLowerCase() === q || c.title.toLowerCase().includes(q)
         )
@@ -3319,7 +3332,14 @@ export function PlannerEditor(): React.JSX.Element {
                   size={16}
                 />
               </span>
-              {'name' in item ? item.name : item.title}
+              {'name' in item ? (
+                <span className="mention-main">
+                  <span className="mention-title">{item.name}</span>
+                  {item.folder && <span className="mention-sub">{item.folder}</span>}
+                </span>
+              ) : (
+                item.title
+              )}
             </div>
           ))}
         </div>

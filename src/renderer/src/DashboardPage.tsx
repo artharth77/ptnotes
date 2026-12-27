@@ -20,9 +20,9 @@ import {
   mdiHistory,
   mdiNotePlusOutline,
   mdiNotebookOutline,
+  mdiPin,
   mdiPlusBoxMultipleOutline,
-  mdiRocketLaunchOutline,
-  mdiStar
+  mdiRocketLaunchOutline
 } from '@mdi/js'
 
 const fontSizeStepFor = (size: 'small' | 'default' | 'large' | 'xlarge'): number =>
@@ -602,12 +602,15 @@ export function DashboardPage(): React.JSX.Element {
                           <div className="notes-title">
                             {n.name}
                             {n.starred && (
-                              <span className="star">
-                                <MdiIcon path={mdiStar} size={12} />
+                              <span className="pin" title="Pinned">
+                                <MdiIcon path={mdiPin} size={12} />
                               </span>
                             )}
                           </div>
-                          <div className="muted small mono">{agoTs(n.updatedAt)} ago</div>
+                          <div className="muted small mono">
+                            {n.folder && <span className="notes-folder">{n.folder} · </span>}
+                            {agoTs(n.updatedAt)} ago
+                          </div>
                         </div>
                         <span className="muted small notes-ago">{agoTs(n.updatedAt)}</span>
                       </li>
