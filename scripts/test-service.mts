@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import JSZip from 'jszip'
 import { extractNoteImageRefs } from '../src/shared/noteExport'
-import { resolveNoteByName, rewriteNoteLinks } from '../src/shared/noteLinks'
+import { extractNoteLinks, resolveNoteByName, rewriteNoteLinks } from '../src/shared/noteLinks'
 
 const ROOT = '/tmp/ptnotes-test-root'
 
@@ -1069,6 +1069,100 @@ assert.ok(
 await service.deleteFolder('Folders', 'empty')
 assert.ok(!(await service.listFolders('Folders')).some((f) => f.path === 'empty'))
 await service.deleteProject('Folders')
+
+// Note link extraction + incoming/outgoing link graph
+assert.deepEqual(
+  extractNoteLinks(
+    [
+      '[[Target One|Alpha]] [[plain-target]] [Beta](note:target-one)',
+      '[Gamma](./sub/Target%20Two.md#top) [ext](https://example.com/target-one.md)',
+      '![img](target-one.md) `[[code-link]] [code](code-link.md)`',
+      '```',
+      '[[fenced-link]] [fenced](fenced-link.md)',
+      '```',
+      '[[Folder/Target Three|Delta]]'
+    ].join('\n')
+  ),
+  [
+    { target: 'target-one', label: 'Alpha' },
+    { target: 'plain-target', label: '' },
+    { target: 'target-one', label: 'Beta' },
+    { target: 'sub/Target Two', label: 'Gamma' },
+    { target: 'folder/target-three', label: 'Delta' }
+  ],
+  'extracts wiki, note: and relative markdown note links outside code'
+)
+
+await service.createProject('Links')
+await service.createNote('Links', 'Target Note')
+await service.createNote('Links', 'Source Note')
+await service.createNote('Links', 'Other Note')
+await service.createNote('Links', 'Deep Source', 'docs')
+await service.saveNote(
+  'Links',
+  'target-note',
+  [
+    '[[source-note|Src]] [[source-note|Src]]',
+    '[Self-ish](note:source-note)',
+    '[[missing-future]]',
+    '[[target-note|Self]]'
+  ].join('\n')
+)
+await service.saveNote(
+  'Links',
+  'source-note',
+  [
+    '[[Target Note|Alpha]] [[target-note]]',
+    '[Beta](note:target-note) [Gamma](target-note.md)',
+    '[[target-note|Alpha]]'
+  ].join('\n')
+)
+await service.saveNote('Links', 'other-note', '[Other](target-note.md)')
+await service.saveNote('Links', 'deep-source', '[[target-note|Deep Label]]')
+let targetLinks = await service.getNoteLinks('Links', 'target-note')
+assert.deepEqual(
+  targetLinks.incoming,
+  [
+    { noteId: 'deep-source', name: 'deep-source', folder: 'docs', labels: ['Deep Label'] },
+    { noteId: 'other-note', name: 'other-note', folder: '', labels: ['Other'] },
+    {
+      noteId: 'source-note',
+      name: 'source-note',
+      folder: '',
+      labels: ['Alpha', 'Beta', 'Gamma']
+    }
+  ],
+  'incoming links group by source note with distinct labels'
+)
+assert.deepEqual(
+  targetLinks.outgoing,
+  [
+    { noteId: null, name: 'missing-future', folder: '', labels: [] },
+    {
+      noteId: 'source-note',
+      name: 'source-note',
+      folder: '',
+      labels: ['Src', 'Self-ish']
+    },
+    { noteId: 'target-note', name: 'target-note', folder: '', labels: ['Self'] }
+  ],
+  'outgoing links group by target and keep unresolved targets'
+)
+
+await service.saveNote('Links', 'source-note', '[[target-note]]')
+targetLinks = await service.getNoteLinks('Links', 'target-note')
+assert.deepEqual(
+  targetLinks.incoming.find((g) => g.noteId === 'source-note')?.labels,
+  [],
+  'saved content refreshes the link cache'
+)
+await service.deleteNote('Links', 'other-note')
+targetLinks = await service.getNoteLinks('Links', 'target-note')
+assert.ok(
+  !targetLinks.incoming.some((g) => g.noteId === 'other-note'),
+  'deleted note disappears from incoming links'
+)
+await service.deleteProject('Links')
 
 // changeRootDir relocates the global .skills folder alongside the registry + projects
 await service.createProject('SkillsMove')

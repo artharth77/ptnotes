@@ -63,6 +63,12 @@ function readKanbanCollapsed(project: string): Record<string, boolean> {
   }
 }
 
+function readEditorPanel(): 'toc' | 'links' | null {
+  const saved = localStorage.getItem('ptnotes:editorPanel')
+  if (saved === 'toc' || saved === 'links') return saved
+  return localStorage.getItem('ptnotes:tocOpen') === '1' ? 'toc' : null
+}
+
 function readNoteCollapsed(project: string): Record<string, boolean> {
   try {
     const raw = localStorage.getItem(`ptnotes:notes-collapsed:${project}`)
@@ -196,7 +202,7 @@ interface AppState {
   /** Last explorer op error, shown in the file list banner. */
   explorerOpsError: string | null
   formatHelperEnabled: boolean
-  tocOpen: boolean
+  editorPanel: 'toc' | 'links' | null
   theme: 'light' | 'dark' | 'system'
   fontSize: 'small' | 'default' | 'large' | 'xlarge'
   uiDensity: 'compact' | 'cozy'
@@ -389,7 +395,7 @@ interface AppState {
   setExplorerOpsDialog: (dialog: ExplorerOpsDialog | null) => void
   setExplorerOpsError: (error: string | null) => void
   setFormatHelperEnabled: (enabled: boolean) => void
-  setTocOpen: (open: boolean) => void
+  setEditorPanel: (panel: 'toc' | 'links' | null) => void
   setTheme: (theme: 'light' | 'dark' | 'system') => void
   setFontSize: (size: 'small' | 'default' | 'large' | 'xlarge') => void
   setUiDensity: (density: 'compact' | 'cozy') => void
@@ -486,7 +492,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   explorerOpsDialog: null,
   explorerOpsError: null,
   formatHelperEnabled: localStorage.getItem('ptnotes:formatHelper') !== '0',
-  tocOpen: localStorage.getItem('ptnotes:tocOpen') === '1',
+  editorPanel: readEditorPanel(),
   theme: (localStorage.getItem('ptnotes:theme') as 'light' | 'dark' | 'system' | null) ?? 'system',
   fontSize:
     (localStorage.getItem('ptnotes:fontSize') as 'small' | 'default' | 'large' | 'xlarge' | null) ??
@@ -2172,9 +2178,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ formatHelperEnabled: enabled })
   },
 
-  setTocOpen(open) {
-    localStorage.setItem('ptnotes:tocOpen', open ? '1' : '0')
-    set({ tocOpen: open })
+  setEditorPanel(panel) {
+    if (panel) localStorage.setItem('ptnotes:editorPanel', panel)
+    else localStorage.removeItem('ptnotes:editorPanel')
+    set({ editorPanel: panel })
   },
 
   setTheme(theme) {

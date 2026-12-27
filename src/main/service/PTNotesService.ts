@@ -16,6 +16,8 @@ import type {
   FileEntry,
   GalleryImage,
   NoteFolder,
+  NoteLinkGroup,
+  NoteLinksResult,
   NoteMeta,
   NoteMoveAnalysis,
   NoteMoveResult,
@@ -57,7 +59,12 @@ import {
 import { slugify } from '@shared/slug'
 import { isImageFile } from '@shared/filesExplorer'
 import { extractNoteImageRefs } from '@shared/noteExport'
-import { rewriteNoteLinks } from '@shared/noteLinks'
+import {
+  extractNoteLinks,
+  resolveNoteByName,
+  rewriteNoteLinks,
+  type ExtractedNoteLink
+} from '@shared/noteLinks'
 import {
   MAX_NOTE_FOLDER_DEPTH,
   NOTE_IMAGES_DIR,
@@ -145,6 +152,10 @@ export class PTNotesService {
   private kanbanLocks = new Map<string, Promise<void>>()
   private noteLocks = new Map<string, Promise<void>>()
   private noteLocations = new Map<string, Map<string, string>>()
+  private noteLinkCache = new Map<
+    string,
+    Map<string, { mtimeMs: number; refs: ExtractedNoteLink[] }>
+  >()
   private plannerLocks = new Map<string, Promise<void>>()
 
   constructor(rootDir?: string, builtinSkillsRoot?: string, settingsStore?: SettingsStore) {
@@ -351,6 +362,99 @@ export class PTNotesService {
       }
     }
     return out
+  }
+
+  private invalidateNoteLinkCache(project: string): void {
+    this.noteLinkCache.delete(project)
+  }
+
+  async getNoteLinks(project: string, noteId: string): Promise<NoteLinksResult> {
+    const safeId = validateNoteId(noteId)
+    const entries = await this.scanNoteEntries(project)
+    const notes: NoteMeta[] = entries.map((entry) => ({
+      id: entry.id,
+      name: entry.id,
+      folder: entry.folder,
+      updatedAt: entry.updatedAt,
+      createdAt: entry.createdAt,
+      starred: false
+    }))
+    let cache = this.noteLinkCache.get(project)
+    if (!cache) {
+      cache = new Map()
+      this.noteLinkCache.set(project, cache)
+    }
+    const seenPaths = new Set<string>()
+    const refsByNote = new Map<string, ExtractedNoteLink[]>()
+    for (const entry of entries) {
+      seenPaths.add(entry.absPath)
+      let cached = cache.get(entry.absPath)
+      if (!cached || cached.mtimeMs !== entry.updatedAt) {
+        let content = ''
+        try {
+          content = await fs.readFile(entry.absPath, 'utf8')
+        } catch {
+          content = ''
+        }
+        cached = { mtimeMs: entry.updatedAt, refs: extractNoteLinks(content) }
+        cache.set(entry.absPath, cached)
+      }
+      refsByNote.set(entry.id, cached.refs)
+    }
+    for (const absPath of cache.keys()) {
+      if (!seenPaths.has(absPath)) cache.delete(absPath)
+    }
+
+    const incoming = new Map<string, NoteLinkGroup>()
+    const outgoing = new Map<string, NoteLinkGroup>()
+    const addGroup = (
+      map: Map<string, NoteLinkGroup>,
+      key: string,
+      group: NoteLinkGroup,
+      label: string
+    ): void => {
+      let existing = map.get(key)
+      if (!existing) {
+        existing = group
+        map.set(key, existing)
+      }
+      if (label && !existing.labels.includes(label)) existing.labels.push(label)
+    }
+    for (const source of entries) {
+      for (const ref of refsByNote.get(source.id) ?? []) {
+        const resolved = resolveNoteByName(notes, ref.target)
+        const label = ref.label.trim()
+        if (resolved && resolved.id === safeId && source.id !== safeId) {
+          addGroup(
+            incoming,
+            source.id,
+            { noteId: source.id, name: source.id, folder: source.folder, labels: [] },
+            label
+          )
+        }
+        if (source.id !== safeId) continue
+        if (resolved) {
+          addGroup(
+            outgoing,
+            `note:${resolved.id}`,
+            { noteId: resolved.id, name: resolved.id, folder: resolved.folder, labels: [] },
+            label
+          )
+        } else {
+          addGroup(
+            outgoing,
+            `missing:${ref.target.toLowerCase()}`,
+            { noteId: null, name: ref.target, folder: '', labels: [] },
+            label
+          )
+        }
+      }
+    }
+    const sortGroups = (map: Map<string, NoteLinkGroup>): NoteLinkGroup[] =>
+      [...map.values()].sort(
+        (a, b) => a.name.localeCompare(b.name) || a.folder.localeCompare(b.folder)
+      )
+    return { incoming: sortGroups(incoming), outgoing: sortGroups(outgoing) }
   }
 
   private chatDir(name: string): string {
@@ -811,6 +915,7 @@ export class PTNotesService {
       const oldAbs = join(this.notesDir(project), ...oldPath.split('/'))
       const newAbs = join(this.notesDir(project), ...newPath.split('/'))
       if (await this.pathExists(newAbs)) throw new Error(`Folder "${newPath}" already exists`)
+      this.invalidateNoteLinkCache(project)
       await fs.rename(oldAbs, newAbs)
       await this.refreshNoteIndex(project)
       return this.listFolders(project)
@@ -822,6 +927,7 @@ export class PTNotesService {
       const safeFolder = validateFolderPath(folder)
       if (!safeFolder) throw new Error('Cannot delete the notes root')
       const entries = await this.scanNoteEntries(project)
+      this.invalidateNoteLinkCache(project)
       const removedIds = entries
         .filter((e) => e.folder === safeFolder || e.folder.startsWith(`${safeFolder}/`))
         .map((e) => e.id)
@@ -912,6 +1018,7 @@ export class PTNotesService {
   private async writeNote(project: string, noteId: string, content: string): Promise<void> {
     const located = await this.locateNote(project, noteId)
     const safeId = validateNoteId(noteId)
+    this.invalidateNoteLinkCache(project)
     if (located) {
       await this.atomicWrite(located.absPath, content)
       return
@@ -928,6 +1035,7 @@ export class PTNotesService {
       const id = await this.uniqueNoteId(project, base)
       const now = Date.now()
       const target = this.notePathIn(project, safeFolder, id)
+      this.invalidateNoteLinkCache(project)
       await fs.mkdir(join(target, '..'), { recursive: true })
       await this.atomicWrite(target, `# ${id}\n\n`)
       const meta = await this.loadNotesMeta(project)
@@ -952,6 +1060,7 @@ export class PTNotesService {
       const target = located ? located.absPath : this.notePathIn(project, safeFolder, safeId)
       const action = located ? ('updated' as const) : ('created' as const)
       if (!located) await fs.mkdir(join(target, '..'), { recursive: true })
+      this.invalidateNoteLinkCache(project)
       await this.atomicWrite(target, content)
       if (!located) {
         this.setCachedLocation(project, safeId, safeFolder)
@@ -995,6 +1104,7 @@ export class PTNotesService {
       const base = slugify(newTitle)
       const newId = await this.uniqueNoteId(project, base, safeId)
       const targetPath = this.notePathIn(project, located.folder, newId)
+      this.invalidateNoteLinkCache(project)
       await fs.rename(located.absPath, targetPath)
       const updated = await this.rewriteNoteReferences(project, safeId, newId)
       this.noteLocations.get(project)?.delete(safeId)
@@ -1095,6 +1205,7 @@ export class PTNotesService {
       }
       await fs.mkdir(join(destPath, '..'), { recursive: true })
       const rawMoved = await fs.readFile(located.absPath, 'utf8')
+      this.invalidateNoteLinkCache(project)
       await fs.rename(located.absPath, destPath)
       const updated: string[] = []
       let imagesUpdated = 0
@@ -1155,6 +1266,7 @@ export class PTNotesService {
     return this.withNoteLock(project, async () => {
       const safeId = validateNoteId(noteId)
       const located = await this.locateNote(project, safeId)
+      this.invalidateNoteLinkCache(project)
       if (located) await fs.unlink(located.absPath).catch(() => {})
       const index = this.noteLocations.get(project)
       if (index) index.delete(safeId)

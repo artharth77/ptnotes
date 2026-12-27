@@ -47,6 +47,7 @@ import type {
   NewKanbanColumnInput,
   NoteExportResult,
   NoteFolder,
+  NoteLinksResult,
   NoteMeta,
   NoteMoveAnalysis,
   NoteMoveResult,
@@ -165,6 +166,8 @@ export function createApi(t: Transport) {
         invoke('notes:setStarred', project, id, starred),
       search: (project: string, query: string): Promise<NoteSearchMatch[]> =>
         invoke('notes:search', project, query),
+      links: (project: string, id: string): Promise<NoteLinksResult> =>
+        invoke('notes:links', project, id),
       analyzeMove: (project: string, id: string, toFolder: string): Promise<NoteMoveAnalysis> =>
         invoke('notes:analyzeMove', project, id, toFolder),
       move: (
