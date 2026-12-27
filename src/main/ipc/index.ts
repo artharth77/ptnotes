@@ -95,6 +95,9 @@ export function registerNoteIpc(service: PTNotesService): void {
   rpc.handle('notes:search', async (_e: InvokeCtx, project: string, query: string) =>
     service.searchNotes(project, query)
   )
+  rpc.handle('notes:links', async (_e: InvokeCtx, project: string, noteId: string) =>
+    service.getNoteLinks(project, noteId)
+  )
   rpc.handle(
     'notes:analyzeMove',
     async (_e: InvokeCtx, project: string, noteId: string, toFolder: string) =>

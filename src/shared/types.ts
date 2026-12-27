@@ -47,6 +47,21 @@ export interface NoteMoveResult {
   imagesUpdated: number
 }
 
+export interface NoteLinkGroup {
+  /** Resolved note id; null for an outgoing link whose target does not exist yet. */
+  noteId: string | null
+  /** Note id, or the normalized link target when unresolved. */
+  name: string
+  folder: string
+  /** Distinct explicit link labels (wiki `|label` / markdown link text). */
+  labels: string[]
+}
+
+export interface NoteLinksResult {
+  incoming: NoteLinkGroup[]
+  outgoing: NoteLinkGroup[]
+}
+
 export interface NoteSearchMatch {
   noteId: string
   name: string

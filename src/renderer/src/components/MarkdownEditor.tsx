@@ -28,6 +28,7 @@ import {
   mdiChevronDoubleLeft,
   mdiChevronUp,
   mdiClose,
+  mdiFileArrowLeftRightOutline,
   mdiFileReplaceOutline,
   mdiFindReplace,
   mdiFormatLetterCase,
@@ -65,7 +66,7 @@ import Typography from '@tiptap/extension-typography'
 import Link, { isAllowedUri } from '@tiptap/extension-link'
 import { mergeAttributes } from '@tiptap/core'
 import type { VirtualElement } from '@floating-ui/dom'
-import type { NoteMeta } from '@shared/types'
+import type { NoteLinkGroup, NoteLinksResult, NoteMeta } from '@shared/types'
 import { isImageFile } from '@shared/filesExplorer'
 
 const CustomLink = Link.extend({
@@ -95,6 +96,7 @@ import { relativeImageSrc, slugifyFolderPath } from '@shared/notePaths'
 import { selectionLinkInfo } from '../editor/linkRange'
 import { WikiLinkStatus, wikiLinkStatusKey } from '../editor/wikiLinkStatus'
 import { GalleryModal } from './GalleryModal'
+import { EditorLinksPanel } from './EditorLinksPanel'
 import { WikiLinkPopup } from './WikiLinkPopup'
 import { WikiLinkEditPopup } from './WikiLinkEditPopup'
 import { toggleCodeBlockMerged } from '../editor/codeBlockToggle'
@@ -827,8 +829,9 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
   const setFormatHelperEnabled = useAppStore((s) => s.setFormatHelperEnabled)
   const fontSize = useAppStore((s) => s.fontSize)
   const setFontSize = useAppStore((s) => s.setFontSize)
-  const tocOpen = useAppStore((s) => s.tocOpen)
-  const setTocOpen = useAppStore((s) => s.setTocOpen)
+  const editorPanel = useAppStore((s) => s.editorPanel)
+  const setEditorPanel = useAppStore((s) => s.setEditorPanel)
+  const activeProject = useAppStore((s) => s.activeProject)
   const notes = useAppStore((s) => s.notes)
   const noteFolder = useAppStore((s) => s.notes.find((n) => n.id === noteId)?.folder ?? '')
   const editorRef = useRef<Editor | null>(null)
@@ -837,6 +840,8 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
   const [wikiEdit, setWikiEdit] = useState<WikiEditState | null>(null)
   const wikiEditRef = useRef<WikiEditState | null>(null)
   const [linkPrompt, setLinkPrompt] = useState<LinkPromptState | null>(null)
+  const [noteLinks, setNoteLinks] = useState<NoteLinksResult | null>(null)
+  const [linksVersion, setLinksVersion] = useState(0)
   // Timestamp of the last `]`-commit, so a habitually typed second `]` is ignored.
   const wikiAutoCloseRef = useRef(0)
 
@@ -861,7 +866,16 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
       const project = pendingProject.current
       pendingContent.current = null
       pendingProject.current = null
-      void useAppStore.getState().saveNote(value, noteId, project ?? undefined)
+      void useAppStore
+        .getState()
+        .saveNote(value, noteId, project ?? undefined)
+        .then(() => {
+          const st = useAppStore.getState()
+          if (st.editorPanel === 'links' && st.activeNoteId === noteId) {
+            setLinksVersion((v) => v + 1)
+          }
+        })
+        .catch(() => {})
     }, 800)
   }
 
@@ -1436,6 +1450,22 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
   }, [findOpen, rawMode])
 
   useEffect(() => {
+    if (editorPanel !== 'links' || rawMode || !activeProject) return
+    let cancelled = false
+    window.ptnotes.notes
+      .links(activeProject, noteId)
+      .then((result) => {
+        if (!cancelled) setNoteLinks(result)
+      })
+      .catch(() => {
+        if (!cancelled) setNoteLinks({ incoming: [], outgoing: [] })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [editorPanel, rawMode, activeProject, noteId, notes, linksVersion])
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
         if (rawMode) return
@@ -1661,6 +1691,18 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
   function resetTocWidth(): void {
     setTocWidth(TOC_DEFAULT_WIDTH)
     localStorage.setItem('ptnotes:tocWidth', String(TOC_DEFAULT_WIDTH))
+  }
+
+  function openLinkGroup(group: NoteLinkGroup): void {
+    if (group.noteId) {
+      const st = useAppStore.getState()
+      void st
+        .selectNote(group.noteId)
+        .then(() => st.setTab('notes'))
+        .catch(() => {})
+      return
+    }
+    void openNoteByName(group.name).catch(() => {})
   }
 
   return (
@@ -1934,49 +1976,69 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
           </button>
         </div>
       )}
-      {!rawMode && !tocOpen && (
-        <button
-          type="button"
-          className="toc-toggle"
-          title="Table of contents"
-          aria-label="Table of contents"
-          aria-expanded={false}
-          onClick={() => setTocOpen(true)}
-        >
-          <MdiIcon path={mdiTableOfContents} size={18} />
-        </button>
+      {!rawMode && (
+        <div className="editor-capsule" role="group" aria-label="Editor panels">
+          <button
+            type="button"
+            className={`editor-capsule-btn${editorPanel === 'toc' ? ' active' : ''}`}
+            title="Table of contents"
+            aria-label="Table of contents"
+            aria-pressed={editorPanel === 'toc'}
+            onClick={() => setEditorPanel(editorPanel === 'toc' ? null : 'toc')}
+          >
+            <MdiIcon path={mdiTableOfContents} size={18} />
+          </button>
+          <button
+            type="button"
+            className={`editor-capsule-btn${editorPanel === 'links' ? ' active' : ''}`}
+            title="Links"
+            aria-label="Links"
+            aria-pressed={editorPanel === 'links'}
+            onClick={() => setEditorPanel(editorPanel === 'links' ? null : 'links')}
+          >
+            <MdiIcon path={mdiFileArrowLeftRightOutline} size={18} />
+          </button>
+        </div>
       )}
-      {!rawMode && tocOpen && (
+      {!rawMode && editorPanel && (
         <div className="toc-panel frost" style={{ width: tocWidth }}>
           <div className="toc-header">
-            <span>Table of Contents</span>
+            <span>{editorPanel === 'toc' ? 'Table of Contents' : 'Links'}</span>
             <button
               type="button"
               className="toc-close"
-              title="Hide table of contents"
-              aria-label="Hide table of contents"
-              onClick={() => setTocOpen(false)}
+              title={editorPanel === 'toc' ? 'Hide table of contents' : 'Hide links'}
+              aria-label={editorPanel === 'toc' ? 'Hide table of contents' : 'Hide links'}
+              onClick={() => setEditorPanel(null)}
             >
               <MdiIcon path={mdiClose} size={16} />
             </button>
           </div>
-          <div className="toc-list">
-            {tocHeadings.length ? (
-              tocHeadings.map((h) => (
-                <button
-                  key={`${h.pos}-${h.level}`}
-                  type="button"
-                  className={`toc-item toc-level-${h.level}`}
-                  title={h.text}
-                  onClick={() => scrollToHeading(h.pos)}
-                >
-                  {h.text}
-                </button>
-              ))
-            ) : (
-              <div className="toc-empty">No headings</div>
-            )}
-          </div>
+          {editorPanel === 'toc' ? (
+            <div className="toc-list">
+              {tocHeadings.length ? (
+                tocHeadings.map((h) => (
+                  <button
+                    key={`${h.pos}-${h.level}`}
+                    type="button"
+                    className={`toc-item toc-level-${h.level}`}
+                    title={h.text}
+                    onClick={() => scrollToHeading(h.pos)}
+                  >
+                    {h.text}
+                  </button>
+                ))
+              ) : (
+                <div className="toc-empty">No headings</div>
+              )}
+            </div>
+          ) : (
+            <EditorLinksPanel
+              links={noteLinks ?? { incoming: [], outgoing: [] }}
+              loading={noteLinks === null}
+              onOpen={openLinkGroup}
+            />
+          )}
           <span
             className="toc-resize-handle"
             title="Drag to resize — double-click to reset"

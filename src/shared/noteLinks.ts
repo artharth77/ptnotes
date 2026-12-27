@@ -184,17 +184,17 @@ function rewriteMdLinks(text: string, oldId: string, newId: string): string {
   })
 }
 
-/** Applies link rewriting only outside inline code spans. */
-function rewriteOutsideCode(line: string, rewrite: (text: string) => string): string {
+/** Applies `map` only outside inline code spans, preserving the code spans. */
+function mapOutsideCode(line: string, map: (text: string) => string): string {
   let out = ''
   let i = 0
   while (i < line.length) {
     const tick = line.indexOf('`', i)
     if (tick < 0) {
-      out += rewrite(line.slice(i))
+      out += map(line.slice(i))
       break
     }
-    out += rewrite(line.slice(i, tick))
+    out += map(line.slice(i, tick))
     let runEnd = tick
     while (line[runEnd] === '`') runEnd++
     const run = line.slice(tick, runEnd)
@@ -207,6 +207,11 @@ function rewriteOutsideCode(line: string, rewrite: (text: string) => string): st
     i = close + run.length
   }
   return out
+}
+
+/** Applies link rewriting only outside inline code spans. */
+function rewriteOutsideCode(line: string, rewrite: (text: string) => string): string {
+  return mapOutsideCode(line, rewrite)
 }
 
 function rewriteMarkdownLines(markdown: string, rewrite: (text: string) => string): string {
@@ -247,6 +252,71 @@ export function rewriteNoteLinks(markdown: string, oldName: string, newName: str
   return rewriteMarkdownLines(markdown, (segment) =>
     rewriteMdLinks(rewriteWikiLinks(segment, oldId, newId), oldId, newId)
   )
+}
+
+export interface ExtractedNoteLink {
+  target: string
+  label: string
+}
+
+const MD_EXTRACT_LINK_RE =
+  /(!?)\[([^\]\n]*)\]\(\s*(<[^>\n]*>|[^()\s]+)(?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?\s*\)/g
+
+/**
+ * Extracts every internal note reference from markdown in document order:
+ * `[[target]]` / `[[target|label]]`, `[label](note:target)` and
+ * `[label](relative/path.md)`. Fenced code blocks and inline code are skipped.
+ */
+export function extractNoteLinks(markdown: string): ExtractedNoteLink[] {
+  const out: ExtractedNoteLink[] = []
+  const collect = (segment: string): string => {
+    const found: Array<{ index: number; link: ExtractedNoteLink }> = []
+    for (const match of segment.matchAll(WIKI_LINK_RE)) {
+      const parsed = parseWikiLinkContent(match[0].slice(2, -2))
+      if (!parsed.target) continue
+      found.push({
+        index: match.index ?? 0,
+        link: { target: parsed.target, label: parsed.label.trim() }
+      })
+    }
+    for (const match of segment.matchAll(MD_EXTRACT_LINK_RE)) {
+      if (match[1] === '!') continue
+      const { raw } = unangle(match[3])
+      if (!raw) continue
+      let target = ''
+      if (/^note:/i.test(raw)) {
+        target = normalizeNoteRefName(raw.slice(5))
+      } else {
+        const mdName = noteNameFromMdHref(raw)
+        if (mdName) target = normalizeNoteRefName(mdName)
+      }
+      if (!target) continue
+      found.push({
+        index: match.index ?? 0,
+        link: { target, label: (match[2] ?? '').trim() }
+      })
+    }
+    found.sort((a, b) => a.index - b.index)
+    for (const item of found) out.push(item.link)
+    return segment
+  }
+  const lines = markdown.split('\n')
+  let fence: { char: string; len: number } | null = null
+  for (const line of lines) {
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line)
+    if (fence) {
+      if (fenceMatch && fenceMatch[1][0] === fence.char && fenceMatch[1].length >= fence.len) {
+        fence = null
+      }
+      continue
+    }
+    if (fenceMatch) {
+      fence = { char: fenceMatch[1][0], len: fenceMatch[1].length }
+      continue
+    }
+    mapOutsideCode(line, collect)
+  }
+  return out
 }
 
 /** Parse `[[target|label]]` content into a normalized target and display label. */
