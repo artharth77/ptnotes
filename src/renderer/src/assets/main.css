@@ -1157,6 +1157,7 @@ html[data-vtab-icon-color='color'] .vtabs-btn.active.vtab-files .vtabs-label {
 .mention-popup,
 .command-popup,
 .wiki-popup,
+.wiki-edit-popup,
 .gantt-popup,
 .modal,
 .file-viewer-panel,
@@ -2462,6 +2463,10 @@ fieldset.kanban-form {
   justify-content: flex-end;
   gap: 8px;
   margin-top: 4px;
+}
+
+.modal-actions .modal-action-left {
+  margin-right: auto;
 }
 
 .sched-jobs-detail .modal-actions .form-error {
@@ -5200,6 +5205,61 @@ fieldset.kanban-form {
   padding: 7px 10px;
   color: var(--text-faint);
   font-size: 13px;
+}
+
+.wiki-edit-popup {
+  position: fixed;
+  z-index: 1000;
+  width: 300px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  animation: dropdown-in 0.12s ease;
+}
+
+.wiki-edit-popup.above {
+  transform: translateY(-100%);
+}
+
+.wiki-edit-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.wiki-edit-field-label {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.wiki-edit-popup .text-field {
+  padding: 5px 8px;
+  font-size: 13px;
+}
+
+.wiki-edit-suggestions {
+  max-height: 148px;
+  overflow-y: auto;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+}
+
+.wiki-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.wiki-edit-actions .btn.danger {
+  margin-right: auto;
 }
 
 .command-popup {
