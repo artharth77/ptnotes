@@ -1,6 +1,8 @@
 import { InputRule, Node, mergeAttributes, nodePasteRule } from '@tiptap/core'
 import type { JSONContent } from '@tiptap/core'
 import type { EditorState } from '@tiptap/pm/state'
+import type { Node as PMNode } from '@tiptap/pm/model'
+import type { EditorView } from '@tiptap/pm/view'
 import type { NoteMeta } from '@shared/types'
 import { slugify } from '@shared/slug'
 import { parseWikiLinkContent } from '@shared/noteLinks'
@@ -48,6 +50,24 @@ export function findWikiTrigger(state: EditorState): WikiTrigger | null {
   const match = WIKI_TRIGGER_RE.exec(before)
   if (!match) return null
   return { from: $from.pos - match[0].length, to: $from.pos, query: match[1] }
+}
+
+/** Resolve the wikiLink node rendered as `el` and its document position. */
+export function findWikiLinkAtDOM(
+  view: EditorView,
+  el: Element
+): { pos: number; node: PMNode } | null {
+  let base: number
+  try {
+    base = view.posAtDOM(el, 0)
+  } catch {
+    return null
+  }
+  for (const pos of [base - 1, base, base + 1]) {
+    const node = view.state.doc.nodeAt(pos)
+    if (node?.type.name === 'wikiLink' && view.nodeDOM(pos) === el) return { pos, node }
+  }
+  return null
 }
 
 /** Prefix matches first, then substring matches; the source order is kept within each group. */

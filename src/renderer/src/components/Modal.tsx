@@ -154,6 +154,8 @@ export function PromptModal({
   initialValue = '',
   submitLabel = 'OK',
   error,
+  onRemove,
+  removeLabel = 'Remove',
   onClose,
   onSubmit
 }: {
@@ -162,6 +164,8 @@ export function PromptModal({
   initialValue?: string
   submitLabel?: string
   error?: string | null
+  onRemove?: () => void
+  removeLabel?: string
   onClose: () => void
   onSubmit: (value: string) => void
 }): React.JSX.Element {
@@ -181,6 +185,11 @@ export function PromptModal({
       />
       {error && <p className="form-error">{error}</p>}
       <div className="modal-actions">
+        {onRemove && (
+          <button className="btn danger modal-action-left" onClick={onRemove}>
+            {removeLabel}
+          </button>
+        )}
         <button className="btn" onClick={onClose}>
           Cancel
         </button>

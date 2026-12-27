@@ -17,10 +17,12 @@ import TaskItem from '@tiptap/extension-task-item'
 import {
   WikiLink,
   filterNoteMatches,
+  findWikiLinkAtDOM,
   findWikiTrigger,
   wikiLinkName
 } from '../src/renderer/src/editor/wikiLink'
 import { noteNameFromMdHref, resolveNoteByName } from '../src/shared/noteLinks'
+import { selectionLinkInfo } from '../src/renderer/src/editor/linkRange'
 import { clipboardImageFiles } from '../src/renderer/src/editor/imagePaste'
 import { WikiLinkStatus, wikiLinkStatusKey } from '../src/renderer/src/editor/wikiLinkStatus'
 
@@ -881,6 +883,24 @@ console.log('MERMAID TESTS PASSED — language round-trip, transient mode attr, 
 
 // wiki link trigger detection, insertion and markdown round-trip
 {
+  const ed = makeEditor('hello [[welcome]]')
+  let wikiPos = -1
+  ed.state.doc.descendants((node, pos) => {
+    if (node.type.name === 'wikiLink') {
+      wikiPos = pos
+      return false
+    }
+    return true
+  })
+  const el = ed.view.nodeDOM(wikiPos)
+  assert.ok(el instanceof Element, 'wiki link renders an element')
+  const found = findWikiLinkAtDOM(ed.view, el as Element)
+  assert.equal(found?.pos, wikiPos, 'clicked wiki link DOM resolves to its node')
+  assert.equal(found?.node.attrs.name, 'welcome', 'resolved node keeps link attrs')
+  ed.destroy()
+}
+
+{
   const ed = makeEditor('hello [[wel')
   ed.commands.setTextSelection(ed.state.doc.content.size - 1)
   const trigger = findWikiTrigger(ed.state)
@@ -1156,6 +1176,74 @@ console.log('WIKI LINK STATUS TESTS PASSED — unresolved links carry the missin
   )
 }
 console.log('NOTE .MD LINK TESTS PASSED — relative/decoded names, scheme and absolute rejected')
+
+// link URL editing: any selection inside a link expands to the full link range
+{
+  const ed = new Editor({
+    element: dom.window.document.createElement('div') as unknown as HTMLElement,
+    extensions: [
+      StarterKit.configure({
+        codeBlock: false,
+        history: false,
+        link: { openOnClick: false, autolink: true }
+      }),
+      Markdown
+    ],
+    content: 'hello [link text](https://example.com) world',
+    contentType: 'markdown'
+  })
+  let start = -1
+  let linkFrom = -1
+  let linkTo = -1
+  ed.state.doc.descendants((node, pos) => {
+    if (!node.isText) return
+    if (node.text === 'hello ') linkFrom = pos + node.nodeSize
+    if (node.text === 'link text') {
+      start = pos
+      linkTo = pos + node.nodeSize
+    }
+  })
+  assert.ok(start >= 0 && linkFrom >= 0 && linkTo > 0, 'link fixture parsed')
+
+  ed.commands.setTextSelection(start + 2)
+  const collapsed = selectionLinkInfo(ed.state)
+  assert.deepEqual(
+    collapsed.link,
+    { from: linkFrom, to: linkTo, href: 'https://example.com' },
+    'caret inside a link resolves to the full link range'
+  )
+  ed.commands.setTextSelection({ from: start + 1, to: start + 4 })
+  const partial = selectionLinkInfo(ed.state)
+  assert.deepEqual(
+    partial.link,
+    { from: linkFrom, to: linkTo, href: 'https://example.com' },
+    'partial selection inside a link expands to the full link range'
+  )
+  ed.commands.setTextSelection({ from: linkFrom, to: linkTo })
+  assert.deepEqual(
+    selectionLinkInfo(ed.state).link,
+    { from: linkFrom, to: linkTo, href: 'https://example.com' },
+    'exact full-link selection keeps the full link range'
+  )
+  const target = { from: partial.link!.from, to: partial.link!.to }
+  ed.chain().setTextSelection(target).setLink({ href: 'https://updated.example' }).run()
+  assert.equal(
+    ed.getMarkdown().trim(),
+    'hello [link text](https://updated.example) world',
+    'updating the URL keeps the whole link text intact (no split)'
+  )
+
+  ed.commands.setTextSelection({ from: start - 2, to: start + 4 })
+  const spanning = selectionLinkInfo(ed.state)
+  assert.equal(spanning.link, null, 'a selection reaching outside the link keeps its own range')
+  assert.equal(spanning.from, start - 2)
+  assert.equal(spanning.to, start + 4)
+
+  ed.commands.setTextSelection(1)
+  assert.equal(selectionLinkInfo(ed.state).link, null, 'plain caret has no link range')
+  ed.destroy()
+}
+console.log('LINK RANGE TESTS PASSED — collapsed/partial selection expands to whole link, no split')
 
 // clipboard image paste: files and items, extensionless/nameless image files
 {

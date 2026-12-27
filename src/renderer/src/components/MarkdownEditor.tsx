@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction
+} from 'react'
 import {
   mdiCodeBraces,
   mdiCodeJson,
@@ -54,7 +62,7 @@ import StarterKit from '@tiptap/starter-kit'
 import { Markdown } from '@tiptap/markdown'
 import Placeholder from '@tiptap/extension-placeholder'
 import Typography from '@tiptap/extension-typography'
-import Link from '@tiptap/extension-link'
+import Link, { isAllowedUri } from '@tiptap/extension-link'
 import { mergeAttributes } from '@tiptap/core'
 import type { VirtualElement } from '@floating-ui/dom'
 import type { NoteMeta } from '@shared/types'
@@ -74,13 +82,21 @@ import { setEditorSelectAllHandler } from '../editor/selectAll'
 import { MermaidCodeBlock } from '../editor/mermaidNodeView'
 import { EditorImage, activeNoteFolderFromStore } from '../editor/imageNodeView'
 import { copyImageToClipboard, flashCopiedImage } from '../editor/imageClipboard'
-import { WikiLink, filterNoteMatches, findWikiTrigger, wikiLinkName } from '../editor/wikiLink'
+import {
+  WikiLink,
+  filterNoteMatches,
+  findWikiLinkAtDOM,
+  findWikiTrigger,
+  wikiLinkName
+} from '../editor/wikiLink'
 import { clipboardImageFiles } from '../editor/imagePaste'
 import { noteNameFromMdHref, resolveNoteByName } from '@shared/noteLinks'
 import { relativeImageSrc, slugifyFolderPath } from '@shared/notePaths'
+import { selectionLinkInfo } from '../editor/linkRange'
 import { WikiLinkStatus, wikiLinkStatusKey } from '../editor/wikiLinkStatus'
 import { GalleryModal } from './GalleryModal'
 import { WikiLinkPopup } from './WikiLinkPopup'
+import { WikiLinkEditPopup } from './WikiLinkEditPopup'
 import { toggleCodeBlockMerged } from '../editor/codeBlockToggle'
 import { isJsonText, prettyJsonInCodeBlock } from '../editor/jsonFormat'
 import { isMarkupText, prettyMarkupInCodeBlock, type MarkupMode } from '../editor/markupFormat'
@@ -120,8 +136,28 @@ interface WikiPopupState {
   index: number
 }
 
+interface WikiEditState {
+  pos: number
+  name: string
+  label: string
+  x: number
+  y: number
+  above: boolean
+}
+
+interface LinkPromptState {
+  from: number
+  to: number
+  link: { from: number; to: number; href: string } | null
+  href: string
+  error: string | null
+}
+
 const WIKI_POPUP_WIDTH = 300
 const WIKI_POPUP_HEIGHT = 230
+const WIKI_EDIT_WIDTH = 300
+const WIKI_EDIT_HEIGHT = 340
+const LINK_PROTOCOLS = ['note', 'skill', 'file']
 
 const TOC_DEFAULT_WIDTH = 260
 const TOC_MIN_WIDTH = 200
@@ -226,10 +262,32 @@ function scrollCaretAboveStatusBar(
   if (next > scroller.scrollTop) scroller.scrollTop = next
 }
 
+function scrollRatio(el: {
+  scrollTop: number
+  scrollHeight: number
+  clientHeight: number
+}): number {
+  const max = el.scrollHeight - el.clientHeight
+  if (max <= 0) return 0
+  return Math.max(0, Math.min(1, el.scrollTop / max))
+}
+
+function applyScrollRatio(
+  el: { scrollTop: number; scrollHeight: number; clientHeight: number },
+  ratio: number
+): void {
+  const max = el.scrollHeight - el.clientHeight
+  el.scrollTop = max > 0 ? Math.max(0, Math.min(1, ratio)) * max : 0
+}
+
 function revealEditorCaret(editor: Editor, content: HTMLElement, status: HTMLElement | null): void {
   if (!status) return
   const rect = editor.view.coordsAtPos(editor.state.selection.head)
   if (!rect) return
+  // A focus event can arrive before a click updates the selection, so skip a
+  // stale caret that is outside the visible scroller instead of jumping to it.
+  const box = content.getBoundingClientRect()
+  if (rect.bottom < box.top || rect.top > box.bottom) return
   scrollCaretAboveStatusBar(content, rect.bottom, status.getBoundingClientRect().top)
 }
 
@@ -283,6 +341,8 @@ function revealRawCaret(ta: HTMLTextAreaElement, status: HTMLElement | null): vo
   if (!status) return
   const caretBottom = measureRawCaretBottom(ta)
   if (caretBottom == null) return
+  const rect = ta.getBoundingClientRect()
+  if (caretBottom < rect.top || caretBottom > rect.bottom) return
   scrollCaretAboveStatusBar(ta, caretBottom, status.getBoundingClientRect().top)
 }
 
@@ -373,6 +433,36 @@ function relocateWikiPopup(
     return
   }
   setPopup((prev) =>
+    prev && (prev.x !== coords.x || prev.y !== coords.y || prev.above !== coords.above)
+      ? { ...prev, ...coords }
+      : prev
+  )
+}
+
+function wikiEditCoords(rect: { left: number; top: number; bottom: number }): {
+  x: number
+  y: number
+  above: boolean
+} {
+  const margin = 8
+  const x = Math.max(margin, Math.min(rect.left, window.innerWidth - WIKI_EDIT_WIDTH - margin))
+  const spaceBelow = window.innerHeight - rect.bottom
+  const above = spaceBelow < WIKI_EDIT_HEIGHT && rect.top > spaceBelow
+  return { x, y: above ? rect.top - 6 : rect.bottom + 6, above }
+}
+
+function relocateWikiEdit(
+  editor: Editor,
+  edit: WikiEditState,
+  setEdit: Dispatch<SetStateAction<WikiEditState | null>>
+): void {
+  const dom = editor.view.nodeDOM(edit.pos)
+  if (!(dom instanceof Element)) {
+    setEdit((prev) => (prev ? null : prev))
+    return
+  }
+  const coords = wikiEditCoords(dom.getBoundingClientRect())
+  setEdit((prev) =>
     prev && (prev.x !== coords.x || prev.y !== coords.y || prev.above !== coords.above)
       ? { ...prev, ...coords }
       : prev
@@ -744,12 +834,19 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
   const editorRef = useRef<Editor | null>(null)
   const [wikiPopup, setWikiPopup] = useState<WikiPopupState | null>(null)
   const wikiPopupRef = useRef<WikiPopupState | null>(null)
+  const [wikiEdit, setWikiEdit] = useState<WikiEditState | null>(null)
+  const wikiEditRef = useRef<WikiEditState | null>(null)
+  const [linkPrompt, setLinkPrompt] = useState<LinkPromptState | null>(null)
   // Timestamp of the last `]`-commit, so a habitually typed second `]` is ignored.
   const wikiAutoCloseRef = useRef(0)
 
   useEffect(() => {
     wikiPopupRef.current = wikiPopup
   }, [wikiPopup])
+
+  useEffect(() => {
+    wikiEditRef.current = wikiEdit
+  }, [wikiEdit])
 
   // Debounced persistence. `appliedContent` is advanced alongside the store
   // update so the content-sync effect below never resets the live editor to the
@@ -823,7 +920,7 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
       CustomLink.configure({
         openOnClick: false,
         autolink: true,
-        protocols: ['note', 'skill', 'file']
+        protocols: [...LINK_PROTOCOLS]
       }),
       TaskList,
       TaskItem.configure({ nested: true }),
@@ -883,11 +980,7 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
           if (items.length) {
             const note = items[popup.index] ?? items[0]
             if (note) {
-              acceptWikiNote(
-                note.folder ? `${note.folder}/${note.name}` : note.name,
-                popup.from,
-                popup.to
-              )
+              acceptWikiNote(note.name, popup.from, popup.to)
             }
           } else {
             createWikiLink(popup.from, popup.to, popup.query)
@@ -978,6 +1071,8 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
       )
       const popup = wikiPopupRef.current
       if (popup) relocateWikiPopup(editor, popup, setWikiPopup)
+      const edit = wikiEditRef.current
+      if (edit) relocateWikiEdit(editor, edit, setWikiEdit)
     }
     const onScroll = (): void => reposition()
     contentEl.addEventListener('scroll', onScroll, true)
@@ -994,6 +1089,8 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
       )
       const popup = wikiPopupRef.current
       if (popup) relocateWikiPopup(editor, popup, setWikiPopup)
+      const edit = wikiEditRef.current
+      if (edit) relocateWikiEdit(editor, edit, setWikiEdit)
     }
     const observer = new ResizeObserver(reposition)
     observer.observe(contentEl)
@@ -1097,7 +1194,6 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
           : null
   const showPrettyMarkup = markupMode != null && isMarkupText(cbText ?? '', markupMode)
 
-  const [linkPrompt, setLinkPrompt] = useState(false)
   const [tableMenu, setTableMenu] = useState<{ x: number; y: number } | null>(null)
   const [formatMenu, setFormatMenu] = useState<{ x: number; y: number } | null>(null)
   const [rawMode, setRawMode] = useState(false)
@@ -1121,8 +1217,11 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
   const findBarRef = useRef<HTMLDivElement | null>(null)
   const metaRef = useRef<HTMLDivElement | null>(null)
   const rawRef = useRef<HTMLTextAreaElement | null>(null)
+  const pendingScrollRatio = useRef<number | null>(null)
 
-  useEffect(() => {
+  // Chrome heights drive the scroller's top/bottom padding, so update them
+  // before restoring the scroll position in the layout phase.
+  useLayoutEffect(() => {
     const wrap = wrapRef.current
     if (!wrap) return
     const tb = rawMode ? null : toolbarRef.current
@@ -1142,6 +1241,24 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
     if (fb) ro.observe(fb)
     return () => ro.disconnect()
   }, [rawMode, noteId, findOpen])
+
+  // Restore the proportional scroll position after the raw/rich view swap
+  // before paint, so toggling RAW never jumps back to the top.
+  useLayoutEffect(() => {
+    const ratio = pendingScrollRatio.current
+    if (ratio == null) return
+    if (rawMode) {
+      const ta = rawRef.current
+      if (!ta) return
+      pendingScrollRatio.current = null
+      applyScrollRatio(ta, ratio)
+    } else {
+      const scroller = wrapRef.current?.querySelector<HTMLElement>('.editor-content')
+      if (!scroller) return
+      pendingScrollRatio.current = null
+      applyScrollRatio(scroller, ratio)
+    }
+  }, [rawMode])
 
   useEffect(() => {
     if (!rawMode) return
@@ -1243,6 +1360,25 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
       if (!link) return
 
       const href = link.getAttribute('href') ?? ''
+      if (link.hasAttribute('data-wikilink')) {
+        e.preventDefault()
+        e.stopPropagation()
+        if (e.metaKey || e.ctrlKey) {
+          handleEditorLink(href)
+          return
+        }
+        const info = findWikiLinkAtDOM(editor.view, link)
+        if (!info) return
+        const coords = wikiEditCoords(link.getBoundingClientRect())
+        setWikiPopup(null)
+        setWikiEdit({
+          pos: info.pos,
+          name: String(info.node.attrs.name ?? ''),
+          label: String(info.node.attrs.label ?? ''),
+          ...coords
+        })
+        return
+      }
       if (e.metaKey || e.ctrlKey) {
         e.preventDefault()
         e.stopPropagation()
@@ -1255,6 +1391,18 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
     dom.addEventListener('click', onClick, true)
     return () => dom.removeEventListener('click', onClick, true)
   }, [editor])
+
+  useEffect(() => {
+    if (!wikiEdit) return
+    const onDown = (e: MouseEvent): void => {
+      const target = e.target instanceof Element ? e.target : null
+      if (target?.closest('.wiki-edit-popup')) return
+      if (target?.closest('a[data-wikilink]')) return
+      setWikiEdit(null)
+    }
+    window.addEventListener('mousedown', onDown, true)
+    return () => window.removeEventListener('mousedown', onDown, true)
+  }, [wikiEdit])
 
   useEffect(() => {
     if (!editor) return
@@ -1315,7 +1463,109 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
   }
 
   function toggleLink(): void {
-    setLinkPrompt(true)
+    const info = selectionLinkInfo(editor.state)
+    setLinkPrompt({
+      from: info.from,
+      to: info.to,
+      link: info.link,
+      href: info.link?.href ?? '',
+      error: null
+    })
+  }
+
+  function closeLinkPrompt(): void {
+    const prompt = linkPrompt
+    setLinkPrompt(null)
+    if (prompt) editor.chain().focus().setTextSelection({ from: prompt.from, to: prompt.to }).run()
+  }
+
+  function submitLinkPrompt(url: string): void {
+    const prompt = linkPrompt
+    if (!prompt) return
+    const range = prompt.link
+      ? { from: prompt.link.from, to: prompt.link.to }
+      : { from: prompt.from, to: prompt.to }
+    if (range.from === range.to) {
+      setLinkPrompt({
+        ...prompt,
+        error: 'Select some text, or click inside a link to edit its URL.'
+      })
+      return
+    }
+    if (!isAllowedUri(url, [...LINK_PROTOCOLS])) {
+      setLinkPrompt({
+        ...prompt,
+        error: 'Unsupported URL. Use https://…, mailto:, note:, skill: or file:.'
+      })
+      return
+    }
+    const ok = editor.chain().focus().setTextSelection(range).setLink({ href: url }).run()
+    if (!ok) {
+      setLinkPrompt({ ...prompt, error: 'Could not apply that URL.' })
+      return
+    }
+    setLinkPrompt(null)
+  }
+
+  function removeLink(): void {
+    const prompt = linkPrompt
+    if (!prompt) return
+    const range = prompt.link
+      ? { from: prompt.link.from, to: prompt.link.to }
+      : { from: prompt.from, to: prompt.to }
+    setLinkPrompt(null)
+    if (range.from === range.to) return
+    editor.chain().focus().setTextSelection(range).unsetLink().run()
+  }
+
+  function closeWikiEdit(): void {
+    const edit = wikiEdit
+    setWikiEdit(null)
+    if (!edit) return
+    const node = editor.state.doc.nodeAt(edit.pos)
+    if (node && node.type.name === 'wikiLink') {
+      editor
+        .chain()
+        .focus()
+        .setTextSelection(edit.pos + node.nodeSize)
+        .run()
+    } else {
+      editor.commands.focus()
+    }
+  }
+
+  function saveWikiEdit(name: string, label: string): void {
+    const edit = wikiEdit
+    if (!edit) return
+    const node = editor.state.doc.nodeAt(edit.pos)
+    if (!node || node.type.name !== 'wikiLink') {
+      setWikiEdit(null)
+      return
+    }
+    const linkName = wikiLinkName(name)
+    if (!linkName) return
+    editor.view.dispatch(
+      editor.state.tr.setNodeMarkup(edit.pos, undefined, { name: linkName, label: label.trim() })
+    )
+    closeWikiEdit()
+  }
+
+  function unlinkWikiEdit(): void {
+    const edit = wikiEdit
+    if (!edit) return
+    const node = editor.state.doc.nodeAt(edit.pos)
+    if (!node || node.type.name !== 'wikiLink') {
+      setWikiEdit(null)
+      return
+    }
+    const text = String(node.attrs.label || node.attrs.name || '')
+    const tr = editor.state.tr
+    if (text) tr.replaceWith(edit.pos, edit.pos + node.nodeSize, editor.state.schema.text(text))
+    else tr.delete(edit.pos, edit.pos + node.nodeSize)
+    tr.setSelection(TextSelection.create(tr.doc, edit.pos + text.length))
+    editor.view.dispatch(tr)
+    setWikiEdit(null)
+    editor.commands.focus()
   }
 
   function insertGalleryNames(names: string[]): void {
@@ -1337,10 +1587,17 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
 
   function toggleRaw(): void {
     setWikiPopup(null)
+    setWikiEdit(null)
+    setLinkPrompt(null)
     if (rawMode) {
+      const ta = rawRef.current
+      pendingScrollRatio.current = ta ? scrollRatio(ta) : null
       editor.commands.setContent(rawText, { contentType: 'markdown', emitUpdate: false })
       setRawMode(false)
     } else {
+      const scroller =
+        contentEl ?? wrapRef.current?.querySelector<HTMLElement>('.editor-content') ?? null
+      pendingScrollRatio.current = scroller ? scrollRatio(scroller) : null
       setRawText(editor.getMarkdown())
       setTableMenu(null)
       setFormatMenu(null)
@@ -2051,15 +2308,15 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
       )}
       {linkPrompt && (
         <PromptModal
-          title="Link URL"
+          title={linkPrompt.link ? 'Edit link' : 'Link URL'}
           placeholder="https://…"
-          initialValue={String(editor.getAttributes('link').href ?? '')}
-          submitLabel="Insert"
-          onClose={() => setLinkPrompt(false)}
-          onSubmit={(url) => {
-            setLinkPrompt(false)
-            editor.chain().focus().setLink({ href: url }).run()
-          }}
+          initialValue={linkPrompt.href}
+          submitLabel={linkPrompt.link ? 'Update' : 'Insert'}
+          error={linkPrompt.error}
+          onRemove={linkPrompt.link ? removeLink : undefined}
+          removeLabel="Remove link"
+          onClose={closeLinkPrompt}
+          onSubmit={submitLinkPrompt}
         />
       )}
       {galleryOpen && (
@@ -2080,15 +2337,23 @@ export function MarkdownEditor({ noteId, content }: MarkdownEditorProps): React.
           x={wikiPopup.x}
           y={wikiPopup.y}
           above={wikiPopup.above}
-          onPick={(note) =>
-            acceptWikiNote(
-              note.folder ? `${note.folder}/${note.name}` : note.name,
-              wikiPopup.from,
-              wikiPopup.to
-            )
-          }
+          onPick={(note) => acceptWikiNote(note.name, wikiPopup.from, wikiPopup.to)}
           onCreate={() => createWikiLink(wikiPopup.from, wikiPopup.to, wikiPopup.query)}
           onHover={(index) => setWikiPopup((prev) => (prev ? { ...prev, index } : prev))}
+        />
+      )}
+      {!rawMode && wikiEdit && (
+        <WikiLinkEditPopup
+          key={wikiEdit.pos}
+          name={wikiEdit.name}
+          label={wikiEdit.label}
+          notes={notes}
+          x={wikiEdit.x}
+          y={wikiEdit.y}
+          above={wikiEdit.above}
+          onSave={saveWikiEdit}
+          onUnlink={unlinkWikiEdit}
+          onCancel={closeWikiEdit}
         />
       )}
       {linkTooltip && (
