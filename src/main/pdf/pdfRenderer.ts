@@ -1,5 +1,6 @@
 import { join } from 'path'
-import { app, utilityProcess, type UtilityProcess } from 'electron'
+import { getHost, getHostPaths } from '../host'
+import type { WorkerProcess } from '../host/types'
 import {
   closePdfHandle,
   openPdfHandle,
@@ -47,29 +48,27 @@ interface CachedDoc {
   lastUsed: number
 }
 
-let worker: UtilityProcess | null = null
+let worker: WorkerProcess | null = null
 let nextReqId = 1
 const pending = new Map<number, PendingRequest>()
 const docs = new Map<string, CachedDoc>()
 
-function hasUtilityProcess(): boolean {
-  try {
-    return typeof utilityProcess?.fork === 'function'
-  } catch {
-    return false
-  }
+function hasWorkerHost(): boolean {
+  return getHost() !== null
 }
 
 function workerScriptPath(): string {
-  return process.env.PTNOTES_PDF_WORKER || join(__dirname, 'pdf-render-worker.js')
+  return (
+    process.env.PTNOTES_PDF_WORKER ||
+    join(getHostPaths().appRoot, 'out', 'main', 'pdf-render-worker.js')
+  )
 }
 
 function spawnWorker(): void {
-  const child = utilityProcess.fork(workerScriptPath(), [], {
-    serviceName: 'ptnotes-pdf-render'
-  })
+  const child = getHost()?.spawnWorker(workerScriptPath(), 'ptnotes-pdf-render')
+  if (!child) return
   worker = child
-  child.on('message', (msg: unknown) => {
+  child.onMessage((msg: unknown) => {
     const reply = msg as PdfWorkerResult
     if (!reply || reply.type !== 'result' || reply.reqId === undefined) return
     const req = pending.get(reply.reqId)
@@ -82,7 +81,7 @@ function spawnWorker(): void {
       req.reject(new Error(reply.error || 'PDF render failed with no error detail.'))
     }
   })
-  child.on('exit', (code) => {
+  child.onExit((code) => {
     if (worker !== child) return
     worker = null
     for (const [, req] of pending) {
@@ -103,6 +102,7 @@ function workerRequest(
   timeoutMs: number
 ): Promise<WorkerResultData> {
   ensureWorker()
+  if (!worker) throw new Error('PDF render worker unavailable.')
   const reqId = request.reqId
   return new Promise<WorkerResultData>((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -157,12 +157,11 @@ export async function openPdfRender(
   data: Buffer,
   targetWidth = PDF_THUMBNAIL_WIDTH
 ): Promise<PdfRenderSession> {
-  if (!hasUtilityProcess()) {
+  if (!hasWorkerHost()) {
     const doc = touchDoc(key, data)
     if (doc.session) return doc.session
     return openFallback(key, targetWidth)
   }
-  if (app.isReady() === false) await app.whenReady()
   const doc = touchDoc(key, data)
   if (doc.session) return doc.session
   evictDocs(key)
@@ -184,12 +183,11 @@ export async function renderPdfPage(
   page: number,
   rotation?: number
 ): Promise<PdfPageThumbnail> {
-  if (!hasUtilityProcess()) {
+  if (!hasWorkerHost()) {
     const doc = touchDoc(key, data)
     if (!doc.handle) await openFallback(key)
     return renderPdfHandlePage(doc.handle!, page, rotation)
   }
-  if (app.isReady() === false) await app.whenReady()
   const doc = touchDoc(key, data)
   const renderOnce = async (): Promise<WorkerResultData> =>
     workerRequest(
@@ -220,7 +218,7 @@ export async function closePdfRender(key: string): Promise<void> {
   const doc = docs.get(key)
   docs.delete(key)
   if (!doc) return
-  if (hasUtilityProcess()) {
+  if (hasWorkerHost()) {
     try {
       ensureWorker()
       worker?.postMessage({ type: 'close', token: key } satisfies PdfWorkerRequest)

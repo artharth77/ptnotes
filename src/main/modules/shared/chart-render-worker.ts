@@ -1,4 +1,5 @@
 import { renderChartPng, type ChartDesign } from './chart'
+import { workerPort } from '../../host/workerPort'
 
 /**
  * Electron utility-process entry for chart rasterization. The main process
@@ -14,11 +15,11 @@ export interface ChartRenderRequest {
   height?: number
 }
 
-const parentPort = process.parentPort
+const port = workerPort()
 
-if (parentPort) {
-  parentPort.on('message', (event) => {
-    const msg = event.data as ChartRenderRequest | undefined
+if (port) {
+  port.onMessage((message) => {
+    const msg = message as ChartRenderRequest | undefined
     if (!msg || typeof msg !== 'object' || msg.type !== 'render') return
     const size =
       msg.width !== undefined || msg.height !== undefined
@@ -26,9 +27,9 @@ if (parentPort) {
         : undefined
     try {
       const png = renderChartPng(msg.design, size)
-      parentPort.postMessage({ type: 'result', reqId: msg.reqId, ok: true, png })
+      port.postMessage({ type: 'result', reqId: msg.reqId, ok: true, png })
     } catch (err) {
-      parentPort.postMessage({
+      port.postMessage({
         type: 'result',
         reqId: msg.reqId,
         ok: false,

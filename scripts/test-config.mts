@@ -24,7 +24,7 @@ const { AIConfigStore } = await import('../src/main/ai/config')
 const filePath = join(ROOT, 'ai-provider.json')
 
 // No file → default config (Profile 1 active, global PDF on)
-let store = new AIConfigStore()
+let store = new AIConfigStore(ROOT)
 const cfg = await store.getAll()
 assert.equal(cfg.profiles.length, 1)
 assert.equal(cfg.profiles[0].id, 'profile-1')
@@ -39,7 +39,7 @@ const legacy = {
   uploadPdfEnabled: false
 }
 await fs.writeFile(filePath, JSON.stringify(legacy), 'utf8')
-store = new AIConfigStore()
+store = new AIConfigStore(ROOT)
 const active = await store.load()
 assert.equal(active.baseUrl, 'https://legacy.example/v1')
 assert.equal(active.apiKey, 'legacy-key')
@@ -57,7 +57,7 @@ assert.ok(Array.isArray(diskRaw.profiles), 'file rewritten to profile shape')
 assert.equal(diskRaw.version, 1)
 
 // getAll / saveAll round-trip with multiple profiles; active resolution.
-store = new AIConfigStore()
+store = new AIConfigStore(ROOT)
 await store.saveAll({
   profiles: [
     { id: 'profile-1', name: 'Profile 1', baseUrl: 'https://a/v1', apiKey: 'k1', model: 'm1' },
@@ -98,7 +98,7 @@ assert.equal(afterFallback.activeProfileId, 'profile-1')
 
 // File mode is 0600 when the store creates the file.
 await fs.rm(filePath, { force: true })
-store = new AIConfigStore()
+store = new AIConfigStore(ROOT)
 await store.saveAll({
   profiles: [
     { id: 'profile-1', name: 'Profile 1', baseUrl: 'https://a/v1', apiKey: 'k1', model: 'm1' }

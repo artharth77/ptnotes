@@ -1,5 +1,6 @@
 import { join } from 'path'
-import { app, utilityProcess, type UtilityProcess } from 'electron'
+import { getHost, getHostPaths } from '../../host'
+import type { WorkerProcess } from '../../host/types'
 import { renderInfographicPng, type InfographicRenderArgs } from './infographic'
 import type { InfographicRenderReply, InfographicRenderRequest } from './infographic-render-worker'
 
@@ -26,28 +27,26 @@ interface PendingRequest {
   timer: NodeJS.Timeout
 }
 
-let worker: UtilityProcess | null = null
+let worker: WorkerProcess | null = null
 let nextReqId = 1
 const pending = new Map<number, PendingRequest>()
 
-function hasUtilityProcess(): boolean {
-  try {
-    return typeof utilityProcess?.fork === 'function'
-  } catch {
-    return false
-  }
+function hasWorkerHost(): boolean {
+  return getHost() !== null
 }
 
 function workerScriptPath(): string {
-  return process.env.PTNOTES_INFOGRAPHIC_WORKER || join(__dirname, 'infographic-render-worker.js')
+  return (
+    process.env.PTNOTES_INFOGRAPHIC_WORKER ||
+    join(getHostPaths().appRoot, 'out', 'main', 'infographic-render-worker.js')
+  )
 }
 
 function spawnWorker(): void {
-  const child = utilityProcess.fork(workerScriptPath(), [], {
-    serviceName: 'ptnotes-infographic-render'
-  })
+  const child = getHost()?.spawnWorker(workerScriptPath(), 'ptnotes-infographic-render')
+  if (!child) return
   worker = child
-  child.on('message', (msg: unknown) => {
+  child.onMessage((msg: unknown) => {
     const reply = msg as InfographicRenderReply
     if (!reply || reply.type !== 'result' || reply.reqId === undefined) return
     const req = pending.get(reply.reqId)
@@ -66,7 +65,7 @@ function spawnWorker(): void {
       req.reject(new Error(reply.error || 'Infographic render failed with no error detail.'))
     }
   })
-  child.on('exit', (code) => {
+  child.onExit((code) => {
     if (worker !== child) return
     worker = null
     for (const [, req] of pending) {
@@ -94,6 +93,7 @@ function renderViaWorker(
   height: number
 }> {
   ensureWorker()
+  if (!worker) throw new Error('Infographic render worker unavailable.')
   const reqId = nextReqId++
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -125,11 +125,8 @@ export async function renderInfographicIsolated(
   width: number
   height: number
 }> {
-  if (!hasUtilityProcess()) {
+  if (!hasWorkerHost()) {
     return renderInfographicPng(options, pixelWidth)
-  }
-  if (app.isReady() === false) {
-    await app.whenReady()
   }
   return renderViaWorker(options, pixelWidth)
 }

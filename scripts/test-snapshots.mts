@@ -121,7 +121,7 @@ assert.deepEqual(
 
 // ---- service level ----
 
-const service = new PTNotesService()
+const service = new PTNotesService(ROOT)
 const PROJ = 'SnapProj'
 await service.createProject(PROJ)
 

@@ -1,4 +1,5 @@
 import { renderInfographicPng, type InfographicRenderArgs } from './infographic'
+import { workerPort } from '../../host/workerPort'
 
 /**
  * Electron utility-process entry for infographic rendering. The main process
@@ -26,11 +27,11 @@ export interface InfographicRenderReply {
   error?: string
 }
 
-const parentPort = process.parentPort
+const port = workerPort()
 
-if (parentPort) {
-  parentPort.on('message', (event) => {
-    const msg = event.data as InfographicRenderRequest | undefined
+if (port) {
+  port.onMessage((message) => {
+    const msg = message as InfographicRenderRequest | undefined
     if (!msg || typeof msg !== 'object' || msg.type !== 'render') return
     renderInfographicPng(msg.options, msg.pixelWidth)
       .then((out) => {
@@ -44,7 +45,7 @@ if (parentPort) {
           width: out.width,
           height: out.height
         }
-        parentPort.postMessage(reply)
+        port.postMessage(reply)
       })
       .catch((err: unknown) => {
         const reply: InfographicRenderReply = {
@@ -53,7 +54,7 @@ if (parentPort) {
           ok: false,
           error: err instanceof Error ? err.message : String(err)
         }
-        parentPort.postMessage(reply)
+        port.postMessage(reply)
       })
   })
 }

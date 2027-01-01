@@ -1,4 +1,5 @@
 import { executeDatabaseOp } from './executor'
+import { workerPort } from '../host/workerPort'
 import type { DatabaseExecRequest, DatabaseExecResult } from './protocol'
 
 /**
@@ -7,11 +8,11 @@ import type { DatabaseExecRequest, DatabaseExecResult } from './protocol'
  * timeout), installs the SQL authorizer, runs, and closes it again.
  */
 
-const parentPort = process.parentPort
+const port = workerPort()
 
-if (parentPort) {
-  parentPort.on('message', (event) => {
-    const msg = event.data as DatabaseExecRequest | undefined
+if (port) {
+  port.onMessage((message) => {
+    const msg = message as DatabaseExecRequest | undefined
     if (!msg || typeof msg !== 'object' || msg.type !== 'exec') return
     let reply: DatabaseExecResult
     try {
@@ -25,6 +26,6 @@ if (parentPort) {
         error: err instanceof Error ? err.message : String(err)
       }
     }
-    parentPort.postMessage(reply)
+    port.postMessage(reply)
   })
 }

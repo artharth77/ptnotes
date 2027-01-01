@@ -1,72 +1,32 @@
-import { app, shell, BrowserWindow, Menu, protocol, type WebContents } from 'electron'
-import { join, extname, resolve } from 'path'
-import { homedir } from 'os'
-import { randomBytes } from 'crypto'
+import {
+  app,
+  shell,
+  BrowserWindow,
+  Menu,
+  protocol,
+  utilityProcess,
+  type WebContents,
+  type UtilityProcess
+} from 'electron'
+import { join, extname } from 'path'
 import { promises as fs } from 'fs'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import icon512 from '../../resources/icon512.png?asset'
 import splashUrl from '../../resources/splash.html?asset'
-import { PTNotesService } from './service/PTNotesService'
-import { registerProjectIpc, registerNoteIpc, registerChatIpc } from './ipc'
-import { registerKanbanIpc } from './ipc/kanban'
-import { registerPlannerIpc } from './ipc/planner'
-import { registerSnapshotsIpc } from './ipc/snapshots'
-import { registerDashboardIpc } from './ipc/dashboard'
-import { registerAiIpc, createSessionRegistry } from './ipc/ai'
-import { registerFilesIpc } from './ipc/files'
-import { registerGalleryIpc } from './ipc/gallery'
-import { registerClipboardIpc } from './ipc/clipboard'
-import { registerSettingsIpc } from './ipc/settings'
-import { registerSkillsIpc } from './ipc/skills'
-import { registerModulesIpc } from './ipc/modules'
-import { registerDiagramsIpc } from './ipc/diagrams'
-import { registerInfographicIpc } from './ipc/infographic'
-import { registerToolsetsIpc } from './ipc/toolsets'
-import { registerMcpIpc } from './ipc/mcp'
-import { registerMcpServerIpc } from './ipc/mcpServer'
-import { getMcpServerStore } from './mcp/servers'
-import { getMcpClientManager } from './mcp/external'
-import { getMcpServerHost } from './mcp/server'
-import { registerBotsIpc } from './ipc/bots'
-import { registerJobsIpc } from './ipc/jobs'
-import { DatabaseStore } from './database/store'
-import { registerDatabaseIpc } from './ipc/database'
-import { shutdownDatabaseRunner } from './database/runner'
-import { BotsStore } from './bots/db'
-import { JobsStore } from './jobs/db'
-import { JobScheduler } from './jobs/scheduler'
-import { ScheduleJobRunner } from './jobs/runner'
-import { GlobalJobRunner } from './jobs/globalRunner'
-import { GLOBAL_PROJECT_KEY } from '@shared/scheduleJobs'
-import { GroupChatManager } from './bots/orchestrator'
-import { createBotTaskModule } from './bots/botTask'
-import { ModuleRegistry } from './modules/registry'
-import { ModuleRunManager } from './modules/runs'
-import { buildStartModuleTool, buildWaitModulesTool } from './modules/tool'
-import { shutdownChartRenderer } from './modules/shared/chartRenderer'
-import { shutdownDiagramRenderer } from './modules/shared/diagramRenderer'
-import { shutdownInfographicRenderer } from './modules/shared/infographicRenderer'
-import { shutdownPdfRenderer } from './pdf/pdfRenderer'
-import { close as closeBrowser } from './mcp/browser'
-import type { PTTool } from './ai/tools'
-import { isLocalEndpoint } from './ai/chatSession'
-import { createPptxModule } from './modules/pptx'
-import { createInfographicModule } from './modules/infographic'
-import { createDocxModule } from './modules/docx'
-import { createXlsxModule } from './modules/xlsx'
-import { createSubagentModule } from './modules/subagent'
-import { SettingsStore } from './settings'
-import { AIConfigStore } from './ai/config'
-import { WindowStateStore } from './windowState'
 import type { WindowState } from '@shared/types'
-import { parseCliArgs, cliUsage, type CliOptions, type WebCliOptions } from '@shared/cliArgs'
+import { parseCliArgs, cliUsage, type CliOptions } from '@shared/cliArgs'
 import { rpc } from './rpc/registry'
 import { bindRegistryToIpc } from './rpc/ipcAdapter'
-import { broadcast, setBroadcastSink } from './rpc/bus'
-import { setPlatform, webPlatform } from './platform'
+import { registerClipboardIpc } from './ipc/clipboard'
+import { setBroadcastSink } from './rpc/bus'
+import { setPlatform } from './platform'
 import { desktopPlatform } from './platformDesktop'
-import { startWebServer, type WebServer } from './rpc/httpServer'
+import { setHost } from './host'
+import { WindowStateStore } from './windowState'
+import { createElectronHost } from './host/electronHost'
+import { expandHome } from './host/paths'
+import { initCore, type Core } from './core'
 
 app.setName('PTNotes')
 
@@ -84,27 +44,17 @@ if (process.argv.includes('--help') || process.argv.includes('-h')) {
   process.exit(0)
 }
 
-/** Hosts that need no "reachable beyond loopback" warning. */
-const LOOPBACK_ONLY_HOSTS = new Set(['127.0.0.1', 'localhost', '::1'])
-
-/** `ptnotes web …` → headless HTTP mode; everything else → the desktop UI, unchanged. */
+/** `ptnotes web …` → the standalone Node web server, forked in a utility process. */
 const webMode = cli.mode === 'web'
-const webCli: WebCliOptions | null = cli.mode === 'web' ? cli : null
 
 if (cli.dataPath) app.setPath('userData', expandHome(cli.dataPath))
 
-setPlatform(webMode ? webPlatform : desktopPlatform)
+setPlatform(desktopPlatform)
 
-let webServer: WebServer | null = null
+let coreRef: Core | null = null
+let webChild: UtilityProcess | null = null
 
-/** CLI paths may be written with a leading `~`. */
-function expandHome(path: string): string {
-  if (path === '~') return homedir()
-  if (path.startsWith('~/')) return join(homedir(), path.slice(2))
-  return resolve(path)
-}
-
-/** Fan events out to every window (web mode binds its own SSE sink instead). */
+/** Fan events out to every window (web mode runs its own HTTP/SSE server). */
 function desktopBroadcast(channel: string, payload: unknown): void {
   for (const win of BrowserWindow.getAllWindows()) {
     win.webContents.send(channel, payload)
@@ -140,13 +90,6 @@ rpc.on('pdf-viewer:set-open', (_ctx, open: boolean) => {
   pdfViewerOpen = !!open
 })
 let windowStateStore: WindowStateStore
-let moduleManager: ModuleRunManager | undefined
-/** Lets the module broadcast (created before the bots system) forward bot-task events. */
-const groupChatForwarder: { current: GroupChatManager | undefined } = { current: undefined }
-let botsStoreRef: BotsStore | undefined
-let jobsStoreRef: JobsStore | undefined
-let jobSchedulerRef: JobScheduler | undefined
-let jobAbortControllerRef: AbortController | undefined
 
 /**
  * Chromium's PDF plugin runs in an out-of-process iframe that consumes
@@ -383,249 +326,75 @@ function createWindow(windowState: WindowState): void {
   }
 }
 
-/**
- * Everything both modes share: stores, services, bots/jobs/modules and the RPC
- * registrations. No windows, menus or native dialogs — those stay desktop-only.
- */
-async function initCore(): Promise<PTNotesService> {
-  const settingsStore = new SettingsStore()
-  let settings = await settingsStore.load()
-  // `--doc-path` pins the project root (same setting as Settings ▸ Storage).
-  const docPath = cli.docPath?.trim()
-  if (docPath) {
-    const target = expandHome(docPath)
-    await fs.mkdir(target, { recursive: true })
-    if (target !== settings.rootDir) {
-      settings = await settingsStore.save({ ...settings, rootDir: target })
-      console.log(`  Project root:  ${target}`)
-    }
-  }
-  const service = new PTNotesService(settings.rootDir, undefined, settingsStore)
-  await service.migrateLegacyFolders()
-  const configStore = new AIConfigStore()
-  await getMcpServerStore().load()
-  await getMcpServerHost().reconfigure(settings.mcpServer!, service)
-
-  const { setDefaultHeadless, setDefaultMaximize, setDefaultIgnoreHttpsErrors } =
-    await import('./mcp/browser')
-  setDefaultHeadless(!!settings.browserHeadless)
-  setDefaultMaximize(!!settings.browserMaximize)
-  setDefaultIgnoreHttpsErrors(!!settings.browserIgnoreHttpsErrors)
-
-  const moduleRegistry = new ModuleRegistry()
-  moduleRegistry.register(createSubagentModule())
-  moduleRegistry.register(createPptxModule())
-  moduleRegistry.register(createInfographicModule())
-  moduleRegistry.register(createDocxModule())
-  moduleRegistry.register(createXlsxModule())
-  moduleManager = new ModuleRunManager(
-    service,
-    configStore,
-    moduleRegistry,
-    (evt) => {
-      groupChatForwarder.current?.handleModuleEvent(evt)
-      broadcast('modules:event', evt)
-    },
-    undefined,
-    settingsStore
-  )
-  const toolsProvider = async (): Promise<PTTool[]> => {
-    const current = await settingsStore.load()
-    const { buildChatTools } = await import('./mcp/toolsets')
-    return [
-      buildStartModuleTool(moduleManager!, moduleRegistry, current.disabledModules ?? []),
-      buildWaitModulesTool(moduleManager!),
-      ...(await buildChatTools(current.disabledToolsets ?? [], service, settingsStore))
-    ]
-  }
-
-  // Bots group chat: global bot library (userData/bots.db) + per-project group chats
-  const botsStore = new BotsStore(() => service.root, app.getPath('userData'))
-  botsStoreRef = botsStore
-  moduleRegistry.register(
-    createBotTaskModule(moduleManager!, moduleRegistry, settings.disabledModules ?? [])
-  )
-  const groupChatManager = new GroupChatManager({
-    store: botsStore,
-    configStore,
-    moduleManager: moduleManager!,
-    broadcast: (evt) => broadcast('bots:event', evt)
+function startWebSubcommand(): void {
+  const script = join(__dirname, 'server.js')
+  const child = utilityProcess.fork(script, process.argv.slice(1), {
+    serviceName: 'ptnotes-web-server',
+    stdio: 'inherit'
   })
-  groupChatForwarder.current = groupChatManager
-
-  // Scheduled jobs: per-project SQLite (`<project>/.data/jobs/jobs.db`) + a minute-tick
-  // scheduler that fires tool-capable background AI runs per project. Global-scope
-  // jobs live in the root-level `<root>/.data/jobs/` and fan out to every project.
-  const jobsStore = new JobsStore(() => service.root)
-  jobsStoreRef = jobsStore
-  const databaseStore = new DatabaseStore(() => service.root)
-  const jobAbortController = new AbortController()
-  jobAbortControllerRef = jobAbortController
-  const listProjectNames = async (): Promise<string[]> => {
-    await service.ensureRoot()
-    const entries = await fs.readdir(service.root, { withFileTypes: true })
-    return entries.filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name)
-  }
-  const jobScheduler = new JobScheduler({
-    listProjects: listProjectNames,
-    store: jobsStore,
-    runnerFor: (project) => {
-      if (project === GLOBAL_PROJECT_KEY) {
-        return {
-          run: async (job, run) => {
-            const runner = new GlobalJobRunner({
-              listProjects: listProjectNames,
-              service,
-              configStore,
-              moduleManager: moduleManager!,
-              moduleRegistry: moduleRegistry,
-              disabledModules: (await settingsStore.load()).disabledModules ?? [],
-              db: jobsStore,
-              signal: jobAbortController.signal
-            })
-            return runner.run(job, run)
-          }
-        }
-      }
-      return {
-        run: async (job, run) => {
-          const runner = new ScheduleJobRunner({
-            project,
-            service,
-            configStore,
-            moduleManager: moduleManager!,
-            moduleRegistry: moduleRegistry,
-            disabledModules: (await settingsStore.load()).disabledModules ?? [],
-            db: jobsStore,
-            signal: jobAbortController.signal
-          })
-          return runner.run(job, run)
-        }
-      }
-    },
-    broadcast: (evt) => broadcast('jobs:event', evt),
-    aiConfigured: async () => {
-      const cfg = await configStore.load()
-      return !!cfg.model && (!!cfg.apiKey || isLocalEndpoint(cfg.baseUrl))
-    }
+  webChild = child
+  child.on('exit', (code) => {
+    webChild = null
+    app.exit(code ?? 0)
   })
-  jobScheduler.start()
-  jobSchedulerRef = jobScheduler
-
-  const registry = createSessionRegistry(service, configStore, toolsProvider, async () => {
-    const { buildPromptSection } = await import('./mcp/toolsets')
-    const current = await settingsStore.load()
-    return buildPromptSection(current.disabledToolsets ?? [])
-  })
-  registerProjectIpc(service)
-  registerNoteIpc(service)
-  registerKanbanIpc(service)
-  registerChatIpc(service)
-  registerPlannerIpc(service)
-  registerSnapshotsIpc(service)
-  registerDashboardIpc(service)
-  registerAiIpc(registry, configStore, service)
-  registerFilesIpc(service, registry, configStore)
-  registerGalleryIpc(service)
-  registerClipboardIpc()
-  registerSettingsIpc(service, settingsStore, (newRoot) => {
-    botsStoreRef?.setRootDir(newRoot)
-    jobsStoreRef?.setRootDir(newRoot)
-    databaseStore.setRootDir(newRoot)
-    groupChatForwarder.current?.closeAll()
-  })
-  registerSkillsIpc(service)
-  registerModulesIpc(moduleManager!, settingsStore, moduleRegistry)
-  registerToolsetsIpc(settingsStore)
-  registerMcpIpc()
-  registerMcpServerIpc(service, settingsStore)
-  registerBotsIpc(botsStore, groupChatManager, moduleManager!)
-  registerJobsIpc(jobsStore, jobSchedulerRef!)
-  registerDatabaseIpc(databaseStore)
-
-  registerDiagramsIpc()
-  registerInfographicIpc()
-
-  return service
 }
 
 app.whenReady().then(async () => {
   if (webMode) {
     if (process.platform === 'darwin' && app.dock) app.dock.hide()
-  } else {
-    electronApp.setAppUserModelId('com.ptnotes.app')
-
-    createSplashWindow()
-
-    // Handle ptfile:// protocol — serves local files for chat images and PDF preview
-    const IMAGE_MIME: Record<string, string> = {
-      '.png': 'image/png',
-      '.jpg': 'image/jpeg',
-      '.jpeg': 'image/jpeg',
-      '.gif': 'image/gif',
-      '.svg': 'image/svg+xml',
-      '.webp': 'image/webp',
-      '.bmp': 'image/bmp',
-      '.ico': 'image/x-icon',
-      '.pdf': 'application/pdf'
-    }
-    protocol.handle('ptfile', async (request) => {
-      const rawPath = new URL(request.url).pathname
-      let filePath: string
-      try {
-        filePath = decodeURIComponent(rawPath)
-      } catch {
-        filePath = rawPath
-      }
-      if (/^\/[a-zA-Z]:\//.test(filePath)) filePath = filePath.replace(/^\//g, '')
-      try {
-        const data = await fs.readFile(filePath)
-        const mime = IMAGE_MIME[extname(filePath).toLowerCase()] ?? 'application/octet-stream'
-        return new Response(data, { headers: { 'Content-Type': mime } })
-      } catch {
-        return new Response('Not found', { status: 404 })
-      }
-    })
-
-    Menu.setApplicationMenu(buildAppMenu())
-
-    if (process.platform === 'darwin' && !app.isPackaged && app.dock) {
-      app.dock.setIcon(icon)
-    }
-
-    app.on('browser-window-created', (_, window) => {
-      optimizer.watchWindowShortcuts(window)
-    })
-
-    setBroadcastSink(desktopBroadcast)
-  }
-
-  const service = await initCore()
-
-  if (webCli) {
-    webServer = await startWebServer({
-      host: webCli.host,
-      port: webCli.port,
-      token: webCli.noAuth ? null : (webCli.token ?? randomBytes(16).toString('hex')),
-      getRootDir: () => service.root,
-      rendererDir: join(__dirname, '../renderer'),
-      devUrl: process.env['ELECTRON_RENDERER_URL']
-    })
-    const [primary, ...rest] = webServer.urls
-    console.log('')
-    console.log(`  PTNotes web UI: ${primary}/`)
-    for (const url of rest) console.log(`                  ${url}/`)
-    if (webServer.token) console.log(`  Access link:    ${primary}/?t=${webServer.token}`)
-    if (!LOOPBACK_ONLY_HOSTS.has(webCli.host)) {
-      console.log(
-        webServer.token
-          ? '  WARNING: reachable beyond loopback — anyone with the access code can use the app.'
-          : '  WARNING: reachable beyond loopback with --no-auth — anyone can use the app.'
-      )
-    }
-    console.log('')
+    startWebSubcommand()
     return
   }
+
+  electronApp.setAppUserModelId('com.ptnotes.app')
+
+  createSplashWindow()
+
+  // Handle ptfile:// protocol — serves local files for chat images and PDF preview
+  const IMAGE_MIME: Record<string, string> = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif',
+    '.svg': 'image/svg+xml',
+    '.webp': 'image/webp',
+    '.bmp': 'image/bmp',
+    '.ico': 'image/x-icon',
+    '.pdf': 'application/pdf'
+  }
+  protocol.handle('ptfile', async (request) => {
+    const rawPath = new URL(request.url).pathname
+    let filePath: string
+    try {
+      filePath = decodeURIComponent(rawPath)
+    } catch {
+      filePath = rawPath
+    }
+    if (/^\/[a-zA-Z]:\//.test(filePath)) filePath = filePath.replace(/^\//g, '')
+    try {
+      const data = await fs.readFile(filePath)
+      const mime = IMAGE_MIME[extname(filePath).toLowerCase()] ?? 'application/octet-stream'
+      return new Response(data, { headers: { 'Content-Type': mime } })
+    } catch {
+      return new Response('Not found', { status: 404 })
+    }
+  })
+
+  Menu.setApplicationMenu(buildAppMenu())
+
+  if (process.platform === 'darwin' && !app.isPackaged && app.dock) {
+    app.dock.setIcon(icon)
+  }
+
+  app.on('browser-window-created', (_, window) => {
+    optimizer.watchWindowShortcuts(window)
+  })
+
+  setBroadcastSink(desktopBroadcast)
+  setHost(createElectronHost())
+
+  coreRef = await initCore({ docPath: cli.docPath })
+  registerClipboardIpc()
 
   bindRegistryToIpc()
 
@@ -646,28 +415,20 @@ app.on('window-all-closed', () => {
 })
 
 if (webMode) {
-  // Headless: keep running until the operator stops the process.
-  const shutdown = (): void => app.quit()
+  // Headless: keep running until the forked web server exits.
+  const shutdown = (): void => {
+    if (webChild) webChild.kill()
+    else app.quit()
+  }
   process.on('SIGINT', shutdown)
   process.on('SIGTERM', shutdown)
   process.on('SIGHUP', shutdown)
 }
 
 app.on('will-quit', () => {
-  void webServer?.close()
-  // Mark any in-flight module runs as cancelled before the process exits.
-  void moduleManager?.cancelActive()
-  groupChatForwarder.current?.closeAll()
-  botsStoreRef?.closeAll()
-  jobAbortControllerRef?.abort()
-  jobSchedulerRef?.stop()
-
-  void closeBrowser()
-  void getMcpClientManager().closeAll()
-  void getMcpServerHost().stop()
-  shutdownChartRenderer()
-  shutdownDiagramRenderer()
-  shutdownInfographicRenderer()
-  shutdownPdfRenderer()
-  shutdownDatabaseRunner()
+  void coreRef?.stop()
+  if (webChild) {
+    webChild.kill()
+    webChild = null
+  }
 })

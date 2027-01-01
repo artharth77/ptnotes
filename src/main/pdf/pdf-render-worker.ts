@@ -5,6 +5,7 @@ import {
   type PdfDocHandle
 } from './pdfRenderCore'
 import type { PdfPageThumbnail } from '@shared/types'
+import { workerPort } from '../host/workerPort'
 
 /**
  * Electron utility-process entry for PDF page rasterization. The main process
@@ -45,11 +46,13 @@ export interface PdfWorkerResult {
   error?: string
 }
 
+const port = workerPort()
+
 const MAX_OPEN_DOCS = 2
 const docs = new Map<string, PdfDocHandle>()
 
 function post(msg: PdfWorkerResult): void {
-  process.parentPort?.postMessage(msg)
+  port?.postMessage(msg)
 }
 
 function evictDocs(): void {
@@ -87,11 +90,9 @@ async function handleRender(req: PdfWorkerRenderRequest): Promise<void> {
   post({ type: 'result', reqId: req.reqId, ok: true, thumbnail })
 }
 
-const parentPort = process.parentPort
-
-if (parentPort) {
-  parentPort.on('message', (event) => {
-    const msg = event.data as PdfWorkerRequest | undefined
+if (port) {
+  port.onMessage((message) => {
+    const msg = message as PdfWorkerRequest | undefined
     if (!msg || typeof msg !== 'object') return
     if (msg.type === 'close') {
       const handle = docs.get(msg.token)

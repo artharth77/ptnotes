@@ -23,7 +23,7 @@ const origLoad = (Module as { _load: (r: string, p: unknown, m: boolean) => unkn
 const { PTNotesService } = await import('../src/main/service/PTNotesService')
 
 await fs.rm(ROOT, { recursive: true, force: true })
-const service = new PTNotesService(ROOT)
+const service = new PTNotesService(ROOT, join(ROOT, 'resources', 'builtin-skills'))
 
 // Projects
 let projects = await service.listProjects()

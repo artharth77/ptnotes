@@ -1,0 +1,46 @@
+services:
+  ptnotes:
+    # Local build from the repo root (needs the source tree), or set
+    # PTNOTES_IMAGE to a prebuilt/published image (no source tree needed).
+    build:
+      context: ..
+    image: ${PTNOTES_IMAGE:-ptnotes-web:local}
+    restart: unless-stopped
+    environment:
+      PTNOTES_HOST: 0.0.0.0
+      PTNOTES_PORT: 9380
+      PTNOTES_DATA_PATH: /data/config
+      PTNOTES_DOC_PATH: /data/notes
+      # Set in .env (or a shell env var) to pin the access code. Unset → a
+      # random code is printed in `docker compose logs ptnotes`.
+      PTNOTES_TOKEN: ${PTNOTES_TOKEN:-}
+      PTNOTES_NO_AUTH: ${PTNOTES_NO_AUTH:-}
+    volumes:
+      - ptnotes-config:/data/config
+      - ${PTNOTES_NOTES_DIR:-${HOME}/.ptnotes/notes}:/data/notes
+    # Direct HTTP access, loopback-only by default. Set PTNOTES_BIND=0.0.0.0
+    # to expose it on the LAN (trusted networks only — plain HTTP).
+    ports:
+      - '${PTNOTES_BIND:-127.0.0.1}:${PTNOTES_HOST_PORT:-9380}:9380'
+
+  # Optional HTTPS reverse proxy: `docker compose --profile proxy up -d`.
+  # Certificates: put fullchain.pem + privkey.pem in docker/certs/
+  # (`docker/gen-cert.sh` makes a self-signed pair for local/LAN use).
+  nginx:
+    image: nginx:alpine
+    profiles: ['proxy']
+    restart: unless-stopped
+    depends_on:
+      - ptnotes
+    environment:
+      PTNOTES_HTTPS_PORT: ${PTNOTES_HTTPS_PORT:-8443}
+      NGINX_ENVSUBST_FILTER: ^PTNOTES_
+    ports:
+      - '${PTNOTES_HTTP_PORT:-8080}:80'
+      - '${PTNOTES_HTTPS_PORT:-8443}:443'
+    volumes:
+      - ./nginx.conf:/etc/nginx/templates/default.conf.template:ro
+      - ./certs:/etc/nginx/certs:ro
+
+volumes:
+  ptnotes-config:
