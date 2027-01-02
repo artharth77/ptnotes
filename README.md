@@ -112,24 +112,28 @@ ptnotes web --host 0.0.0.0 --port 9380     # also reachable from other devices
 
 ### Docker
 
-The same web mode runs as a standalone Node server image (`node:22-slim`, no Electron, no Chromium), for a separate server or NAS. Docker files live in `docker/`; see [docker/README.md](docker/README.md) for configuration, HTTPS and start/stop commands.
+The same web mode runs as a standalone Node server image (`node:24-slim`, no Electron, no Chromium), for a separate server or NAS. Docker files live in `docker/`; see [docker/README.md](docker/README.md) for configuration, HTTPS and start/stop commands.
 
 **Build the image** (from the repo root):
 
 ```bash
-docker build -t ptnotes-web:local .                    # current architecture
+docker build -t artharth/ptnotes-web:latest .          # current architecture
 docker compose -f docker/docker-compose.yml up -d --build   # build + start via compose
 
-# Both linux/amd64 and linux/arm64, loaded locally:
+# Both linux/amd64 and linux/arm64, loaded locally (default tag: local):
 docker/build-docker.sh
-#    → ptnotes-web:local-amd64 / local-arm64 (and :local for this machine's arch)
+#    → artharth/ptnotes-web:local-amd64 / local-arm64 (and :local for this machine's arch)
 
-# Multi-arch manifest pushed to a registry:
-docker/build-docker.sh --registry ghcr.io/you --push
-docker/build-docker.sh --registry ghcr.io/you --tag 0.28.0 --push
+# Tag selection: --latest → :latest; --tag 0.28.0 → :0.28.0;
+# both → both tags.
+docker/build-docker.sh --tag 0.28.0 --latest
+
+# Multi-arch manifest pushed to a registry (pushes every selected tag):
+docker/build-docker.sh --registry ghcr.io/you --latest --push
+docker/build-docker.sh --registry ghcr.io/you --tag 0.28.0 --latest --push
 ```
 
-`build-docker.sh` requires a running Docker daemon and buildx (`--no-cache` is supported). Building locally needs the full source tree; once an image is pushed, a server only needs the `docker/` folder with `PTNOTES_IMAGE=ghcr.io/you/ptnotes-web:<tag> docker compose up -d` (no `--build`).
+`build-docker.sh` requires a running Docker daemon and buildx (`--no-cache` is supported). Building locally needs the full source tree; once an image is pushed, a server only needs the `docker/` folder: compose defaults to `artharth/ptnotes-web:latest` (`PTNOTES_IMAGE` overrides it), so `docker compose up -d` runs without `--build`.
 
 **Run it** (details in [docker/README.md](docker/README.md)):
 

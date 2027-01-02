@@ -1,7 +1,7 @@
 # PTNotes Docker
 
 Run the PTNotes headless web server (`src/main/server/index.ts`) in Docker —
-plain Node 22, no Electron/Chromium.
+plain Node 24, no Electron/Chromium.
 
 See the [root README](../README.md#docker) for how to build the image. This file
 covers configuration, starting/stopping and HTTPS.
@@ -13,7 +13,7 @@ covers configuration, starting/stopping and HTTPS.
 | `docker-compose.yml` | `ptnotes` service + optional `nginx` HTTPS proxy (`proxy` profile) |
 | `nginx.conf` | Reverse-proxy config (SSE-safe, 128 MB body cap, HTTPS + HTTP→HTTPS redirect) |
 | `gen-cert.sh` | Generates a self-signed certificate into `certs/` |
-| `build-docker.sh` | Builds `linux/amd64` + `linux/arm64` images (or pushes a multi-arch manifest) |
+| `build-docker.sh` | Builds `linux/amd64` + `linux/arm64` images (default tag `local`; `--latest` adds `:latest`, `--tag <tag>` picks one; `--push` pushes all selected tags) |
 | `certs/` | TLS certs (`fullchain.pem`, `privkey.pem`) — generated, gitignored |
 
 **All commands below assume you are inside this `docker/` directory**
@@ -32,12 +32,14 @@ only (`PTNOTES_BIND=127.0.0.1`).
 
 ### From a prebuilt image (no source checkout)
 
-Copy this `docker/` folder to the server, then point `PTNOTES_IMAGE` at a
-published image (skip `--build`):
+Copy this `docker/` folder to the server and pull the default published image
+(skip `--build`):
 
 ```bash
-PTNOTES_IMAGE=ghcr.io/you/ptnotes-web:latest docker compose up -d
+docker compose up -d
 ```
+
+Use a different image/tag with `PTNOTES_IMAGE=ghcr.io/you/ptnotes-web:<tag> docker compose up -d`.
 
 The compose file's `build.context: ..` is only used when you build locally.
 
@@ -53,7 +55,7 @@ Environment variables can be put in a `.env` file next to `docker-compose.yml`
 | `PTNOTES_NOTES_DIR` | `~/.ptnotes/notes` | Host directory bind-mounted to `/data/notes` (projects root). |
 | `PTNOTES_BIND` | `127.0.0.1` | Host interface for the direct HTTP port. Use `0.0.0.0` to expose plain HTTP on the LAN. |
 | `PTNOTES_HOST_PORT` | `9380` | Host port mapped to the container's HTTP port 9380. |
-| `PTNOTES_IMAGE` | `ptnotes-web:local` | Image tag used by compose (set to a registry image to avoid building). |
+| `PTNOTES_IMAGE` | `artharth/ptnotes-web:latest` | Image tag used by compose (override to use a different tag/registry). |
 | `PTNOTES_HTTP_PORT` | `8080` | Host port for nginx HTTP (redirects to HTTPS). |
 | `PTNOTES_HTTPS_PORT` | `8443` | Host port for nginx HTTPS, also used in the HTTP→HTTPS redirect. |
 
@@ -70,8 +72,12 @@ need them.
   config, bots DB. Stored in the Docker named volume `ptnotes-config` (not in
   the repo).
 - **Notes/projects** (`/data/notes`): bind-mounted from `~/.ptnotes/notes` by
-  default; set `PTNOTES_NOTES_DIR=/absolute/path` to change it. On Linux make
-  sure the directory is writable by the container's `node` user (uid 1000).
+  default; set `PTNOTES_NOTES_DIR=/absolute/path` to change it. On first start
+  the container entrypoint creates the mount directories if needed and fixes
+  their ownership to the container's `node` user (uid 1000), so Docker creating
+  a root-owned `~/.ptnotes/notes` (e.g. on WSL/Linux) no longer blocks writes.
+  Optionally `mkdir -p ~/.ptnotes/notes` beforehand so the parent directory is
+  created by your host user.
 
 ## HTTPS (optional `proxy` profile)
 

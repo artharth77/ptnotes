@@ -4,7 +4,7 @@ services:
     # PTNOTES_IMAGE to a prebuilt/published image (no source tree needed).
     build:
       context: ..
-    image: ${PTNOTES_IMAGE:-ptnotes-web:local}
+    image: ${PTNOTES_IMAGE:-artharth/ptnotes-web:latest}
     restart: unless-stopped
     environment:
       PTNOTES_HOST: 0.0.0.0

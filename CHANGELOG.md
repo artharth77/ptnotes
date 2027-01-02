@@ -4,7 +4,7 @@
 
 ### Added
 
-- **Docker image and standalone Node web server** — the headless web UI now runs on plain Node 22 without Electron (`node out/main/server.js web`, image `node:22-slim`, non-root user, volumes `/data/config` + `/data/notes`). Docker files live in `docker/` (`docker-compose.yml`, `nginx.conf`, `gen-cert.sh`, `build-docker.sh`, usage docs in `docker/README.md`); `docker/build-docker.sh` builds `linux/amd64` + `linux/arm64` images locally or pushes a multi-arch manifest. The Electron `web` subcommand forks the same server entry in a utility process, so both hosts share one implementation.
+- **Docker image and standalone Node web server** — the headless web UI now runs on plain Node 24 without Electron (`node out/main/server.js web`, image `node:24-slim`, non-root user, volumes `/data/config` + `/data/notes`). Docker files live in `docker/` (`docker-compose.yml`, `nginx.conf`, `gen-cert.sh`, `build-docker.sh`, usage docs in `docker/README.md`); `docker/build-docker.sh` builds `linux/amd64` + `linux/arm64` images locally or pushes a multi-arch manifest. The Electron `web` subcommand forks the same server entry in a utility process, so both hosts share one implementation.
 - **Web server environment configuration** — `PTNOTES_HOST`, `PTNOTES_PORT`, `PTNOTES_DATA_PATH`, `PTNOTES_DOC_PATH`, `PTNOTES_TOKEN` and `PTNOTES_NO_AUTH` set defaults for the web server; CLI flags take precedence over env, which takes precedence over defaults.
 - **Docker compose starter** — `docker/docker-compose.yml` runs the server with config kept in a Docker named volume and projects bind-mounted from `~/.ptnotes/notes` (override with `PTNOTES_NOTES_DIR`), direct HTTP bound to loopback by default (`PTNOTES_BIND`), optional `proxy` profile adding an nginx HTTPS reverse proxy with a self-signed cert helper (`docker/gen-cert.sh`) or CA-issued certs in `docker/certs/`, HTTPS on `:8443` (configurable via `PTNOTES_HTTP_PORT`/`PTNOTES_HTTPS_PORT`) and HTTP→HTTPS redirect. The server marks its session cookie `Secure` when `X-Forwarded-Proto: https`.
 
@@ -12,6 +12,12 @@
 
 - **Electron-free core with host abstraction** — shared startup, RPC registration and shutdown moved to `src/main/core.ts`, with paths, display info and worker spawning behind `src/main/host/` (`electronHost` for the desktop app using `utilityProcess.fork`, `nodeHost` for the standalone server using `child_process.fork`). Chart, diagram, infographic, PDF and database workers now spawn through `Host.spawnWorker` and run in isolated processes on both hosts; core modules are lint-enforced free of runtime `electron` imports. Desktop behavior and UI are unchanged.
 - **Desktop web mode** — `PTNotes web …` now launches the shared Node server entry instead of a separate Electron-embedded HTTP server; behavior, flags and the printed access link are unchanged. Electron-only clipboard IPC stays registered only in the desktop host.
+- **Docker compose default image** — `docker/docker-compose.yml` now defaults to `artharth/ptnotes-web:latest` (override with `PTNOTES_IMAGE`); `docker compose up -d` pulls it directly when running from a copied `docker/` folder.
+
+### Fixed
+
+- **Docker: first start on WSL/Linux no longer leaves the notes directory root-owned** — when `~/.ptnotes/notes` did not exist, Docker created the bind-mount source as `root:root`, so the server (running as uid 1000) could not create project files. The container entrypoint now creates the data/notes directories if missing and fixes their ownership to the `node` user (1000:1000) before dropping privileges to run the server.
+- **Docker: creating a database in the web UI failed with `db.setAuthorizer is not a function`** — the runtime image used Node 22, whose `node:sqlite` does not implement `DatabaseSync.setAuthorizer` (added in Node 24.10, and used by the database executor to enforce the SQL authorizer). The image now uses `node:24-slim`, matching the Electron runtime's Node 24.
 
 ## [0.28.0] - 2026-12-27
 

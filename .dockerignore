@@ -6,5 +6,5 @@ dist
 .tmp-probe
 *.log
 .DS_Store
-docker
+docker/certs
 
