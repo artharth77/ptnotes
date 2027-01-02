@@ -39,7 +39,7 @@ Copy this `docker/` folder to the server and pull the default published image
 docker compose up -d
 ```
 
-Use a different image/tag with `PTNOTES_IMAGE=ghcr.io/you/ptnotes-web:<tag> docker compose up -d`.
+Use a different image/tag with `PTNOTES_IMAGE=artharth/ptnotes-web:0.29.0 docker compose up -d` (or any tag/registry).
 
 The compose file's `build.context: ..` is only used when you build locally.
 

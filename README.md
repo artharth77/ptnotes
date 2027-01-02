@@ -124,13 +124,13 @@ docker compose -f docker/docker-compose.yml up -d --build   # build + start via 
 docker/build-docker.sh
 #    → artharth/ptnotes-web:local-amd64 / local-arm64 (and :local for this machine's arch)
 
-# Tag selection: --latest → :latest; --tag 0.28.0 → :0.28.0;
+# Tag selection: --latest → :latest; --tag 0.29.0 → :0.29.0;
 # both → both tags.
-docker/build-docker.sh --tag 0.28.0 --latest
+docker/build-docker.sh --tag 0.29.0 --latest
 
 # Multi-arch manifest pushed to a registry (pushes every selected tag):
 docker/build-docker.sh --registry ghcr.io/you --latest --push
-docker/build-docker.sh --registry ghcr.io/you --tag 0.28.0 --latest --push
+docker/build-docker.sh --registry ghcr.io/you --tag 0.29.0 --latest --push
 ```
 
 `build-docker.sh` requires a running Docker daemon and buildx (`--no-cache` is supported). Building locally needs the full source tree; once an image is pushed, a server only needs the `docker/` folder: compose defaults to `artharth/ptnotes-web:latest` (`PTNOTES_IMAGE` overrides it), so `docker compose up -d` runs without `--build`.

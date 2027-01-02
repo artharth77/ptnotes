@@ -35,9 +35,9 @@ Options:
 Examples:
   docker/build-docker.sh
   docker/build-docker.sh --latest
-  docker/build-docker.sh --tag 0.28.0 --latest
+  docker/build-docker.sh --tag 0.29.0 --latest
   docker/build-docker.sh --registry docker.io/you --latest --push
-  docker/build-docker.sh --registry docker.io/you --tag 0.28.0 --latest --push
+  docker/build-docker.sh --registry docker.io/you --tag 0.29.0 --latest --push
 EOF
 }
 
