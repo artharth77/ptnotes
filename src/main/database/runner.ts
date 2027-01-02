@@ -1,5 +1,6 @@
 import { join } from 'path'
-import { utilityProcess, type UtilityProcess } from 'electron'
+import { getHost, getHostPaths } from '../host'
+import type { WorkerProcess } from '../host/types'
 import { executeDatabaseOp } from './executor'
 import type { DatabaseExecRequest, DatabaseExecResult, DatabaseOp } from './protocol'
 
@@ -17,28 +18,26 @@ interface PendingRequest {
   timer: NodeJS.Timeout
 }
 
-let worker: UtilityProcess | null = null
+let worker: WorkerProcess | null = null
 let nextReqId = 1
 const pending = new Map<number, PendingRequest>()
 
-function hasUtilityProcess(): boolean {
-  try {
-    return typeof utilityProcess?.fork === 'function'
-  } catch {
-    return false
-  }
+function hasWorkerHost(): boolean {
+  return getHost() !== null
 }
 
 function workerScriptPath(): string {
-  return process.env.PTNOTES_DATABASE_WORKER || join(__dirname, 'database-worker.js')
+  return (
+    process.env.PTNOTES_DATABASE_WORKER ||
+    join(getHostPaths().appRoot, 'out', 'main', 'database-worker.js')
+  )
 }
 
 function spawnWorker(): void {
-  const child = utilityProcess.fork(workerScriptPath(), [], {
-    serviceName: 'ptnotes-database'
-  })
+  const child = getHost()?.spawnWorker(workerScriptPath(), 'ptnotes-database')
+  if (!child) return
   worker = child
-  child.on('message', (msg: unknown) => {
+  child.onMessage((msg: unknown) => {
     const reply = msg as DatabaseExecResult | undefined
     if (!reply || reply.type !== 'result' || reply.reqId === undefined) return
     const req = pending.get(reply.reqId)
@@ -48,7 +47,7 @@ function spawnWorker(): void {
     if (reply.ok) req.resolve(reply.data)
     else req.reject(new Error(reply.error || 'Database operation failed.'))
   })
-  child.on('exit', (code) => {
+  child.onExit((code) => {
     if (worker !== child) return
     worker = null
     for (const [, req] of pending) {
@@ -61,6 +60,7 @@ function spawnWorker(): void {
 
 function runViaWorker(dbPath: string, op: DatabaseOp, timeoutMs: number): Promise<unknown> {
   if (!worker) spawnWorker()
+  if (!worker) throw new Error('Database worker unavailable.')
   const reqId = nextReqId++
   return new Promise<unknown>((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -93,7 +93,7 @@ export async function runDatabaseOp(
   op: DatabaseOp,
   timeoutMs = DEFAULT_TIMEOUT_MS
 ): Promise<unknown> {
-  if (!hasUtilityProcess()) return executeDatabaseOp(dbPath, op)
+  if (!hasWorkerHost()) return executeDatabaseOp(dbPath, op)
   return runViaWorker(dbPath, op, timeoutMs)
 }
 

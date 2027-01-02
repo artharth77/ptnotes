@@ -3,7 +3,13 @@
  * Run: tsx --tsconfig tsconfig.node.json scripts/test-cli-args.mts
  */
 import assert from 'node:assert/strict'
-import { cliUsage, parseCliArgs, DEFAULT_WEB_HOST, DEFAULT_WEB_PORT } from '../src/shared/cliArgs'
+import {
+  cliUsage,
+  parseCliArgs,
+  parseWebServerOptions,
+  DEFAULT_WEB_HOST,
+  DEFAULT_WEB_PORT
+} from '../src/shared/cliArgs'
 
 // Desktop launches are unchanged, with or without Electron's own flags.
 assert.deepEqual(parseCliArgs(['electron', '.']), { mode: 'desktop' })
@@ -76,6 +82,38 @@ assert.throws(() => parseCliArgs(['ptnotes', 'web', '--port', 'abc']), /Invalid 
 assert.throws(() => parseCliArgs(['ptnotes', 'web', '--port']), /Invalid --port/)
 assert.throws(() => parseCliArgs(['ptnotes', 'web', '--port', '70000']), /Invalid --port/)
 assert.throws(() => parseCliArgs(['ptnotes', 'web', '--host']), /--host requires a value/)
+
+// Env defaults + CLI precedence (Docker / server entry).
+const env = {
+  PTNOTES_HOST: '0.0.0.0',
+  PTNOTES_PORT: '9388',
+  PTNOTES_TOKEN: 'envtoken',
+  PTNOTES_DATA_PATH: '/data/config',
+  PTNOTES_DOC_PATH: '/data/notes',
+  PTNOTES_NO_AUTH: 'true'
+}
+assert.deepEqual(parseCliArgs(['node', 'server.js', 'web'], env), {
+  mode: 'web',
+  host: '0.0.0.0',
+  port: 9388,
+  dataPath: '/data/config',
+  docPath: '/data/notes',
+  token: 'envtoken',
+  noAuth: true
+})
+assert.deepEqual(parseWebServerOptions(['node', 'server.js', '--port', '9990', '--no-auth'], env), {
+  mode: 'web',
+  host: '0.0.0.0',
+  port: 9990,
+  dataPath: '/data/config',
+  docPath: '/data/notes',
+  token: 'envtoken',
+  noAuth: true
+})
+assert.throws(
+  () => parseCliArgs(['node', 'server.js', 'web'], { PTNOTES_PORT: 'nope' }),
+  /Invalid PTNOTES_PORT/
+)
 
 const usage = cliUsage()
 assert.match(usage, /ptnotes web/)

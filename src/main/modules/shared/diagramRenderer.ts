@@ -1,5 +1,6 @@
 import { join } from 'path'
-import { app, utilityProcess, type UtilityProcess } from 'electron'
+import { getHost, getHostPaths } from '../../host'
+import type { WorkerProcess } from '../../host/types'
 import { renderMermaidPng } from './mermaid'
 import type { DiagramRenderReply, DiagramRenderRequest } from './diagram-render-worker'
 
@@ -25,28 +26,26 @@ interface PendingRequest {
   timer: NodeJS.Timeout
 }
 
-let worker: UtilityProcess | null = null
+let worker: WorkerProcess | null = null
 let nextReqId = 1
 const pending = new Map<number, PendingRequest>()
 
-function hasUtilityProcess(): boolean {
-  try {
-    return typeof utilityProcess?.fork === 'function'
-  } catch {
-    return false
-  }
+function hasWorkerHost(): boolean {
+  return getHost() !== null
 }
 
 function workerScriptPath(): string {
-  return process.env.PTNOTES_DIAGRAM_WORKER || join(__dirname, 'diagram-render-worker.js')
+  return (
+    process.env.PTNOTES_DIAGRAM_WORKER ||
+    join(getHostPaths().appRoot, 'out', 'main', 'diagram-render-worker.js')
+  )
 }
 
 function spawnWorker(): void {
-  const child = utilityProcess.fork(workerScriptPath(), [], {
-    serviceName: 'ptnotes-diagram-render'
-  })
+  const child = getHost()?.spawnWorker(workerScriptPath(), 'ptnotes-diagram-render')
+  if (!child) return
   worker = child
-  child.on('message', (msg: unknown) => {
+  child.onMessage((msg: unknown) => {
     const reply = msg as DiagramRenderReply
     if (!reply || reply.type !== 'result' || reply.reqId === undefined) return
     const req = pending.get(reply.reqId)
@@ -65,7 +64,7 @@ function spawnWorker(): void {
       req.reject(new Error(reply.error || 'Diagram render failed with no error detail.'))
     }
   })
-  child.on('exit', (code) => {
+  child.onExit((code) => {
     if (worker !== child) return
     worker = null
     for (const [, req] of pending) {
@@ -93,6 +92,7 @@ function renderViaWorker(
   height: number
 }> {
   ensureWorker()
+  if (!worker) throw new Error('Diagram render worker unavailable.')
   const reqId = nextReqId++
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -124,11 +124,8 @@ export async function renderDiagramIsolated(
   width: number
   height: number
 }> {
-  if (!hasUtilityProcess()) {
+  if (!hasWorkerHost()) {
     return renderMermaidPng(src, pixelWidth)
-  }
-  if (app.isReady() === false) {
-    await app.whenReady()
   }
   return renderViaWorker(src, pixelWidth)
 }

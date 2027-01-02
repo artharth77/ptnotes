@@ -1,5 +1,5 @@
 import { rpc, type InvokeCtx } from '../rpc/registry'
-import { app } from 'electron'
+import { getHostPaths } from '../host'
 import type { SaveDialogOptions } from 'electron'
 import { join } from 'path'
 import type { PTNotesService } from '../service/PTNotesService'
@@ -118,7 +118,7 @@ export function registerPlannerIpc(service: PTNotesService): void {
       }
       const options: SaveDialogOptions = {
         title: 'Export schedule to Excel',
-        defaultPath: join(app.getPath('downloads'), `${name}.xlsx`),
+        defaultPath: join(getHostPaths().downloads, `${name}.xlsx`),
         filters: [{ name: 'Excel Workbook', extensions: ['xlsx'] }]
       }
       const filePath = await ctx.platform.showSaveDialog(options)

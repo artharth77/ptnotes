@@ -14,6 +14,7 @@ export default defineConfig({
       rollupOptions: {
         input: {
           index: resolve('src/main/index.ts'),
+          server: resolve('src/main/server/index.ts'),
           'chart-render-worker': resolve('src/main/modules/shared/chart-render-worker.ts'),
           'diagram-render-worker': resolve('src/main/modules/shared/diagram-render-worker.ts'),
           'infographic-render-worker': resolve(

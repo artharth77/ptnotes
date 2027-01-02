@@ -415,7 +415,7 @@ assert.equal(unknown.ok, false, 'unknown module rejected')
 
 // ---- disabled module enforcement ----
 const { SettingsStore } = await import('../src/main/settings')
-const settingsStore = new SettingsStore()
+const settingsStore = new SettingsStore({ userData: ROOT, documents: ROOT })
 await settingsStore.save({ rootDir: ROOT, disabledModules: ['docx'] })
 const gatedManager = new ModuleRunManager(
   service,

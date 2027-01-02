@@ -1,6 +1,6 @@
 import { rpc, type InvokeCtx } from '../rpc/registry'
 import type { SaveDialogOptions } from 'electron'
-import { app } from 'electron'
+import { getHostPaths } from '../host'
 import { join } from 'path'
 import { writeFile } from 'fs/promises'
 
@@ -73,7 +73,7 @@ export function registerNoteIpc(service: PTNotesService): void {
         const zip = fileName.endsWith('.zip')
         const options: SaveDialogOptions = {
           title: zip ? 'Export note with images' : 'Export note',
-          defaultPath: join(app.getPath('downloads'), fileName),
+          defaultPath: join(getHostPaths().downloads, fileName),
           filters: zip
             ? [{ name: 'Zip Archive', extensions: ['zip'] }]
             : [{ name: 'Markdown', extensions: ['md'] }]

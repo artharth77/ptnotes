@@ -1,7 +1,7 @@
 import { promises as fs, type Dirent } from 'fs'
 import { createHash, randomUUID } from 'crypto'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'path'
-import { app } from 'electron'
+import { getHostPaths } from '../host'
 import JSZip from 'jszip'
 import { getPlatform } from '../platform'
 import type {
@@ -159,9 +159,10 @@ export class PTNotesService {
   private plannerLocks = new Map<string, Promise<void>>()
 
   constructor(rootDir?: string, builtinSkillsRoot?: string, settingsStore?: SettingsStore) {
-    this.rootDir = rootDir ?? join(app.getPath('documents'), 'PTNotes')
+    const paths = getHostPaths()
+    this.rootDir = rootDir ?? join(paths.documents, 'PTNotes')
     this.builtinSkillsRoot =
-      builtinSkillsRoot ?? join(app.getAppPath(), 'resources', BUILTIN_SKILLS_DIR)
+      builtinSkillsRoot ?? join(paths.appRoot, 'resources', BUILTIN_SKILLS_DIR)
     this.settingsStore = settingsStore
   }
 

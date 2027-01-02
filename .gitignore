@@ -9,3 +9,5 @@ out
 .opencode
 debug-*.md
 *.code-workspace
+
+docker/certs

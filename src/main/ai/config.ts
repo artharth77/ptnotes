@@ -1,6 +1,6 @@
 import { promises as fs } from 'fs'
 import { join } from 'path'
-import { app } from 'electron'
+import { getHostPaths } from '../host'
 import type { AIConfig, AIProfile, AIProviderConfig } from '@shared/types'
 import { AI_ENDPOINTS } from '@shared/aiEndpoints'
 
@@ -26,8 +26,8 @@ interface DiskConfig {
 export class AIConfigStore {
   private readonly filePath: string
 
-  constructor() {
-    this.filePath = join(app.getPath('userData'), CONFIG_FILE)
+  constructor(userDataDir: string = getHostPaths().userData) {
+    this.filePath = join(userDataDir, CONFIG_FILE)
   }
 
   private async read(): Promise<DiskConfig> {

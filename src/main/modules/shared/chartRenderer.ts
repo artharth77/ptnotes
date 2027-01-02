@@ -1,5 +1,6 @@
 import { join } from 'path'
-import { app, utilityProcess, type UtilityProcess } from 'electron'
+import { getHost, getHostPaths } from '../../host'
+import type { WorkerProcess } from '../../host/types'
 import { renderChartPng, type ChartDesign } from './chart'
 import type { ChartRenderRequest } from './chart-render-worker'
 
@@ -19,28 +20,26 @@ interface PendingRequest {
   timer: NodeJS.Timeout
 }
 
-let worker: UtilityProcess | null = null
+let worker: WorkerProcess | null = null
 let nextReqId = 1
 const pending = new Map<number, PendingRequest>()
 
-function hasUtilityProcess(): boolean {
-  try {
-    return typeof utilityProcess?.fork === 'function'
-  } catch {
-    return false
-  }
+function hasWorkerHost(): boolean {
+  return getHost() !== null
 }
 
 function workerScriptPath(): string {
-  return process.env.PTNOTES_CHART_WORKER || join(__dirname, 'chart-render-worker.js')
+  return (
+    process.env.PTNOTES_CHART_WORKER ||
+    join(getHostPaths().appRoot, 'out', 'main', 'chart-render-worker.js')
+  )
 }
 
 function spawnWorker(): void {
-  const child = utilityProcess.fork(workerScriptPath(), [], {
-    serviceName: 'ptnotes-chart-render'
-  })
+  const child = getHost()?.spawnWorker(workerScriptPath(), 'ptnotes-chart-render')
+  if (!child) return
   worker = child
-  child.on('message', (msg: unknown) => {
+  child.onMessage((msg: unknown) => {
     const reply = msg as {
       type?: string
       reqId?: number
@@ -59,7 +58,7 @@ function spawnWorker(): void {
       req.reject(new Error(reply.error || 'Chart render failed with no error detail.'))
     }
   })
-  child.on('exit', (code) => {
+  child.onExit((code) => {
     if (worker !== child) return
     worker = null
     for (const [, req] of pending) {
@@ -79,6 +78,7 @@ function renderViaWorker(
   size?: { width?: number; height?: number }
 ): Promise<Buffer> {
   ensureWorker()
+  if (!worker) throw new Error('Chart render worker unavailable.')
   const reqId = nextReqId++
   return new Promise<Buffer>((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -105,11 +105,8 @@ export async function renderChartIsolated(
   design: ChartDesign,
   size?: { width?: number; height?: number }
 ): Promise<Buffer> {
-  if (!hasUtilityProcess()) {
+  if (!hasWorkerHost()) {
     return renderChartPng(design, size)
-  }
-  if (app.isReady() === false) {
-    await app.whenReady()
   }
   return renderViaWorker(design, size)
 }

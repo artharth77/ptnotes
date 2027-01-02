@@ -1,7 +1,7 @@
 import { rpc, type InvokeCtx } from '../rpc/registry'
 
 import type { SaveDialogOptions } from 'electron'
-import { app } from 'electron'
+import { getHostPaths } from '../host'
 import { join } from 'node:path'
 import { writeFile } from 'node:fs/promises'
 import type { DiagramSaveResult, MermaidRenderResult } from '@shared/types'
@@ -73,7 +73,7 @@ export function registerDiagramsIpc(): void {
       }
       const options: SaveDialogOptions = {
         title: format === 'png' ? 'Save diagram as PNG' : 'Save diagram as SVG',
-        defaultPath: join(app.getPath('downloads'), name),
+        defaultPath: join(getHostPaths().downloads, name),
         filters:
           format === 'png'
             ? [{ name: 'PNG Image', extensions: ['png'] }]

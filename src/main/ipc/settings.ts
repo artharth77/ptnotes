@@ -1,5 +1,5 @@
 import { rpc, type InvokeCtx } from '../rpc/registry'
-import { app } from 'electron'
+import { getHostPaths } from '../host'
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import type { OpenDialogOptions } from 'electron'
@@ -9,7 +9,7 @@ import type { AboutInfo, AppearanceSettings, StorageSettings } from '@shared/typ
 
 function loadDependencies(): string[] {
   try {
-    const appPath = app.getAppPath()
+    const appPath = getHostPaths().appRoot
     const pkg = JSON.parse(readFileSync(join(appPath, 'package.json'), 'utf-8')) as {
       dependencies?: Record<string, string>
     }
@@ -125,8 +125,8 @@ export function registerSettingsIpc(
   )
 
   rpc.handle('settings:getAbout', async (): Promise<AboutInfo> => ({
-    name: app.getName(),
-    version: app.getVersion(),
+    name: getHostPaths().appName,
+    version: getHostPaths().version,
     electron: process.versions.electron,
     chrome: process.versions.chrome,
     node: process.versions.node,

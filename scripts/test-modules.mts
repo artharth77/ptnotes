@@ -35,7 +35,7 @@ const { createInfographicModule } = await import('../src/main/modules/infographi
 const { searchLucideIcons, getLucideIconSvg, lucideIconPngDataUri } =
   await import('../src/main/modules/shared/lucideIcons')
 
-const service = new PTNotesService(ROOT)
+const service = new PTNotesService(ROOT, join(ROOT, 'resources', 'builtin-skills'))
 await service.createProject(PROJECT)
 
 // A config store that always returns a fixed (local) provider.
@@ -1273,7 +1273,7 @@ assert.ok(
 
 // ---- disabled module enforcement ----
 const { SettingsStore } = await import('../src/main/settings')
-const settingsStore = new SettingsStore()
+const settingsStore = new SettingsStore({ userData: ROOT, documents: ROOT })
 await settingsStore.save({ rootDir: ROOT, disabledModules: ['pptx'] })
 const gatedManager = new ModuleRunManager(
   service,

@@ -1,6 +1,6 @@
 import type { Browser, BrowserContext, BrowserContextOptions, Page } from 'playwright-core'
 import { chromium } from 'playwright-core'
-import { screen } from 'electron'
+import { getHost } from '../host'
 
 const BROWSER_CHANNELS = ['chrome', 'msedge'] as const
 
@@ -50,10 +50,10 @@ async function launch(
     try {
       const launchOpts: Record<string, unknown> = { headless, channel }
       if (maximize && !headless) {
-        if (process.platform === 'darwin') {
-          const { width, height } = screen.getPrimaryDisplay().workAreaSize
-          launchOpts.args = [`--window-size=${width},${height}`, '--window-position=0,0']
-        } else {
+        const area = getHost()?.displayWorkArea() ?? null
+        if (process.platform === 'darwin' && area) {
+          launchOpts.args = [`--window-size=${area.width},${area.height}`, '--window-position=0,0']
+        } else if (process.platform !== 'darwin') {
           launchOpts.args = ['--start-maximized']
         }
       }

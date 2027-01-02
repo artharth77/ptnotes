@@ -110,6 +110,42 @@ ptnotes web --host 0.0.0.0 --port 9380     # also reachable from other devices
 - **A few things are browser-shaped** — "Show in Folder" becomes **Download** (files only — a folder has no download, so that button and menu item are disabled for folders), "open with system app" opens a new tab for images/PDF/text and downloads anything the browser can't display (under the file's real name), the project root setting is a text field instead of a folder picker, and image picking uses the browser's file chooser. Right-click never opens the browser's own context menu (only PTNotes' menus appear, as on the desktop). The splash screen, application menu, taskbar flash and the PDF preview's `Esc` shortcut are desktop-only.
 - Avoid running the desktop app and a web instance against the same `--data-path` at the same time (settings are plain JSON, last write wins).
 
+### Docker
+
+The same web mode runs as a standalone Node server image (`node:24-slim`, no Electron, no Chromium), for a separate server or NAS. Docker files live in `docker/`; see [docker/README.md](docker/README.md) for configuration, HTTPS and start/stop commands.
+
+**Build the image** (from the repo root):
+
+```bash
+docker build -t artharth/ptnotes-web:latest .          # current architecture
+docker compose -f docker/docker-compose.yml up -d --build   # build + start via compose
+
+# Both linux/amd64 and linux/arm64, loaded locally (default tag: local):
+docker/build-docker.sh
+#    → artharth/ptnotes-web:local-amd64 / local-arm64 (and :local for this machine's arch)
+
+# Tag selection: --latest → :latest; --tag 0.29.0 → :0.29.0;
+# both → both tags.
+docker/build-docker.sh --tag 0.29.0 --latest
+
+# Multi-arch manifest pushed to a registry (pushes every selected tag):
+docker/build-docker.sh --registry ghcr.io/you --latest --push
+docker/build-docker.sh --registry ghcr.io/you --tag 0.29.0 --latest --push
+```
+
+`build-docker.sh` requires a running Docker daemon and buildx (`--no-cache` is supported). Building locally needs the full source tree; once an image is pushed, a server only needs the `docker/` folder: compose defaults to `artharth/ptnotes-web:latest` (`PTNOTES_IMAGE` overrides it), so `docker compose up -d` runs without `--build`.
+
+**Run it** (details in [docker/README.md](docker/README.md)):
+
+```bash
+docker compose -f docker/docker-compose.yml up -d                          # http://127.0.0.1:9380
+docker compose -f docker/docker-compose.yml --profile proxy up -d          # + nginx HTTPS :8443
+docker compose -f docker/docker-compose.yml logs ptnotes                   # access link/token
+docker compose -f docker/docker-compose.yml down                           # stop
+```
+
+`PTNOTES_TOKEN`, `PTNOTES_NOTES_DIR`, `PTNOTES_BIND`, `PTNOTES_HOST_PORT`, `PTNOTES_HTTP_PORT`, `PTNOTES_HTTPS_PORT` and `PTNOTES_NO_AUTH` configure the compose stack; `docker/gen-cert.sh` makes a self-signed HTTPS certificate. The server itself reads `PTNOTES_HOST`, `PTNOTES_PORT`, `PTNOTES_DATA_PATH`, `PTNOTES_DOC_PATH`, `PTNOTES_TOKEN` and `PTNOTES_NO_AUTH` (CLI flags take precedence), with `/data/config` and `/data/notes` as the container defaults. Docker and the desktop app share one web-server implementation: `PTNotes web …` forks the same Node server entry inside Electron's utility process.
+
 ## Screenshots
 
 _Note with AI chat (light / dark theme)_

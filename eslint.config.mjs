@@ -41,5 +41,31 @@ export default defineConfig(
       '@typescript-eslint/explicit-function-return-type': 'off'
     }
   },
+  {
+    files: ['src/main/**/*.ts'],
+    ignores: [
+      'src/main/index.ts',
+      'src/main/host/electronHost.ts',
+      'src/main/platformDesktop.ts',
+      'src/main/ipc/clipboard.ts',
+      'src/main/rpc/ipcAdapter.ts',
+      'src/main/windowState.ts'
+    ],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: 'electron',
+              allowTypeImports: true,
+              message:
+                'Core modules must stay Electron-free so the Node web server can bundle them; put Electron access in a host module.'
+            }
+          ]
+        }
+      ]
+    }
+  },
   eslintConfigPrettier
 )

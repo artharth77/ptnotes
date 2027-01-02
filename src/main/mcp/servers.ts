@@ -1,6 +1,6 @@
 import { promises as fs } from 'fs'
 import { join } from 'path'
-import { app } from 'electron'
+import { getHostPaths } from '../host'
 import type { McpServerConfig } from '@shared/types'
 import { slugify } from '@shared/slug'
 
@@ -72,8 +72,8 @@ export class McpServerStore {
   private cache: McpServerConfig[] = []
   private loaded = false
 
-  constructor() {
-    this.filePath = join(app.getPath('userData'), SERVERS_FILE)
+  constructor(userDataDir: string = getHostPaths().userData) {
+    this.filePath = join(userDataDir, SERVERS_FILE)
   }
 
   /** Read the registry from disk (cached after the first load). */
@@ -108,7 +108,7 @@ export class McpServerStore {
 
 let store: McpServerStore | undefined
 
-export function getMcpServerStore(): McpServerStore {
-  if (!store) store = new McpServerStore()
+export function getMcpServerStore(userDataDir?: string): McpServerStore {
+  if (!store || userDataDir) store = new McpServerStore(userDataDir)
   return store
 }

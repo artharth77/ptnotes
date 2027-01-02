@@ -82,6 +82,12 @@ function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
   })
 }
 
+function sessionCookie(req: IncomingMessage, token: string): string {
+  const secure =
+    (req.headers['x-forwarded-proto'] ?? '').toString().split(',')[0].trim() === 'https'
+  return `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000${secure ? '; Secure' : ''}`
+}
+
 function isInside(child: string, parent: string): boolean {
   return child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep)
 }
@@ -275,10 +281,7 @@ export async function startWebServer(opts: WebServerOptions): Promise<WebServer>
       }
       if (!token || (supplied && safeEqual(supplied, token))) {
         if (token) {
-          res.setHeader(
-            'Set-Cookie',
-            `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000`
-          )
+          res.setHeader('Set-Cookie', sessionCookie(req, token))
         }
         sendJson(res, 200, { ok: true })
         return
@@ -290,10 +293,7 @@ export async function startWebServer(opts: WebServerOptions): Promise<WebServer>
     if (path === '/' && url.searchParams.has('t') && token) {
       const supplied = url.searchParams.get('t') ?? ''
       if (safeEqual(supplied, token)) {
-        res.setHeader(
-          'Set-Cookie',
-          `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000`
-        )
+        res.setHeader('Set-Cookie', sessionCookie(req, token))
         res.writeHead(302, { Location: '/' })
         res.end()
         return

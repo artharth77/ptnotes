@@ -16,6 +16,8 @@ export interface DesktopCliOptions {
 
 export type CliOptions = DesktopCliOptions | WebCliOptions
 
+export type EnvVars = Record<string, string | undefined>
+
 export const DEFAULT_WEB_HOST = '127.0.0.1'
 export const DEFAULT_WEB_PORT = 9380
 
@@ -75,8 +77,45 @@ export function cliUsage(): string {
  * injected app path, so it works for `ptnotes web …`, `electron . web …` and
  * `electron-vite dev -- web …` alike. Supports `--flag value` and `--flag=value`.
  */
-export function parseCliArgs(argv: readonly string[]): CliOptions {
+function envFlag(env: EnvVars, name: string): boolean {
+  const raw = env[name]?.trim().toLowerCase()
+  return raw === '1' || raw === 'true' || raw === 'yes'
+}
+
+function envWebDefaults(env: EnvVars): {
+  host?: string
+  port?: number
+  token?: string
+  noAuth: boolean
+  dataPath?: string
+  docPath?: string
+} {
+  const host = env.PTNOTES_HOST?.trim() || undefined
+  const portRaw = env.PTNOTES_PORT?.trim()
+  let port: number | undefined
+  if (portRaw) {
+    const parsed = Number(portRaw)
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+      throw new Error(`Invalid PTNOTES_PORT: "${portRaw}"`)
+    }
+    port = parsed
+  }
+  const token = env.PTNOTES_TOKEN?.trim() || undefined
+  const dataPath = env.PTNOTES_DATA_PATH?.trim() || undefined
+  const docPath = env.PTNOTES_DOC_PATH?.trim() || undefined
+  return {
+    host,
+    port,
+    token,
+    noAuth: envFlag(env, 'PTNOTES_NO_AUTH'),
+    dataPath,
+    docPath
+  }
+}
+
+export function parseCliArgs(argv: readonly string[], env: EnvVars = {}): CliOptions {
   const tokens = argv.slice(1)
+  const envDefaults = envWebDefaults(env)
 
   const value = (flag: string): string | undefined => {
     const inline = tokens.find((t) => t.startsWith(`${flag}=`))
@@ -90,11 +129,17 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
   const has = (flag: string): boolean =>
     tokens.includes(flag) || tokens.some((t) => t.startsWith(`${flag}=`))
 
-  const dataPath = value('--data-path')
-  const docPath = value('--doc-path')
+  const cliDataPath = value('--data-path')
+  const cliDocPath = value('--doc-path')
   const common = {
-    ...(dataPath ? { dataPath } : {}),
-    ...(docPath ? { docPath } : {})
+    ...(cliDataPath ? { dataPath: cliDataPath } : {}),
+    ...(cliDocPath ? { docPath: cliDocPath } : {})
+  }
+  const webDataPath = cliDataPath || envDefaults.dataPath
+  const webDocPath = cliDocPath || envDefaults.docPath
+  const webCommon = {
+    ...(webDataPath ? { dataPath: webDataPath } : {}),
+    ...(webDocPath ? { docPath: webDocPath } : {})
   }
 
   if (has('--help') || has('-h')) return { mode: 'desktop', ...common }
@@ -113,7 +158,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
   if (!positional.includes('web')) return { mode: 'desktop', ...common }
 
   const portRaw = value('--port')
-  let port = DEFAULT_WEB_PORT
+  let port = envDefaults.port ?? DEFAULT_WEB_PORT
   if (portRaw !== undefined) {
     const parsed = Number(portRaw)
     if (portRaw === '' || !Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
@@ -129,10 +174,17 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
 
   return {
     mode: 'web',
-    host: host || DEFAULT_WEB_HOST,
+    host: host || envDefaults.host || DEFAULT_WEB_HOST,
     port,
-    ...common,
-    ...(token ? { token } : {}),
-    noAuth: has('--no-auth')
+    ...webCommon,
+    ...(token || envDefaults.token ? { token: token || envDefaults.token } : {}),
+    noAuth: has('--no-auth') || envDefaults.noAuth
   }
+}
+
+/** Always resolves web-server options (a missing `web` subcommand uses env/CLI defaults). */
+export function parseWebServerOptions(argv: readonly string[], env: EnvVars = {}): WebCliOptions {
+  const parsed = parseCliArgs(argv, env)
+  if (parsed.mode === 'web') return parsed
+  return parseCliArgs([...argv, 'web'], env) as WebCliOptions
 }

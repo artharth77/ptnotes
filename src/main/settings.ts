@@ -1,6 +1,7 @@
 import { promises as fs } from 'fs'
 import { join } from 'path'
-import { app } from 'electron'
+import { getHostPaths } from './host'
+import type { AppPaths } from './host/types'
 import type { McpServerSettings, StorageSettings } from '@shared/types'
 import { DEFAULT_MCP_CATEGORIES, DEFAULT_MCP_PORT } from '@shared/mcpServer'
 
@@ -30,22 +31,25 @@ export function normalizeMcpServerSettings(value: unknown): McpServerSettings {
   }
 }
 
-function defaultSettings(): StorageSettings {
-  return { rootDir: join(app.getPath('documents'), 'PTNotes') }
+function defaultSettings(paths: Pick<AppPaths, 'documents'>): StorageSettings {
+  return { rootDir: join(paths.documents, 'PTNotes') }
 }
 
 export class SettingsStore {
   private readonly filePath: string
+  private readonly paths: Pick<AppPaths, 'userData' | 'documents'>
 
-  constructor() {
-    this.filePath = join(app.getPath('userData'), SETTINGS_FILE)
+  constructor(paths?: Pick<AppPaths, 'userData' | 'documents'>) {
+    const resolved = paths ?? getHostPaths()
+    this.paths = { userData: resolved.userData, documents: resolved.documents }
+    this.filePath = join(this.paths.userData, SETTINGS_FILE)
   }
 
   async load(): Promise<StorageSettings> {
     try {
       const raw = await fs.readFile(this.filePath, 'utf8')
       const parsed = JSON.parse(raw) as Partial<StorageSettings>
-      const rootDir = parsed.rootDir?.trim() || defaultSettings().rootDir
+      const rootDir = parsed.rootDir?.trim() || defaultSettings(this.paths).rootDir
       const disabledModules = Array.isArray(parsed.disabledModules)
         ? parsed.disabledModules.filter((id): id is string => typeof id === 'string')
         : []
@@ -107,7 +111,7 @@ export class SettingsStore {
       }
     } catch {
       return {
-        ...defaultSettings(),
+        ...defaultSettings(this.paths),
         theme: 'system',
         fontSize: 'default',
         uiDensity: 'cozy',
@@ -120,7 +124,7 @@ export class SettingsStore {
 
   async save(settings: StorageSettings): Promise<StorageSettings> {
     const next: StorageSettings = {
-      rootDir: settings.rootDir.trim() || defaultSettings().rootDir,
+      rootDir: settings.rootDir.trim() || defaultSettings(this.paths).rootDir,
       disabledModules: Array.isArray(settings.disabledModules)
         ? [
             ...new Set(
